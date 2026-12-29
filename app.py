@@ -1,4 +1,4 @@
-"""DocWise AI – Streamlit single-page workspace (design Option A: premium ChatGPT-style).
+"""DocWise AI – Streamlit single-page workspace (Night).
 
 Run locally:   streamlit run app.py
 Modes:
@@ -34,7 +34,7 @@ from frontend.client import make_client  # noqa: E402
 from frontend.components import evaluation  # noqa: E402
 from frontend.components.answer import render_answer  # noqa: E402
 
-st.set_page_config(page_title="DocWise AI", page_icon="◆", layout="centered", initial_sidebar_state="expanded")
+st.set_page_config(page_title="DocWise AI", page_icon="📖", layout="wide", initial_sidebar_state="collapsed")
 st.markdown(f"<style>{(ROOT / 'frontend' / 'styles' / 'theme.css').read_text()}</style>", unsafe_allow_html=True)
 
 # ----------------------------------------------------------------------------- session state
@@ -43,155 +43,138 @@ if "session_id" not in ss:
     ss.session_id = uuid.uuid4().hex           # isolates this browser session's documents
     ss.conv_id = uuid.uuid4().hex[:12]
     ss.messages = []
-    ss.processed_uploads = set()
     ss.selected = {}
-    ss.show_eval = False
     ss.pending = None
 if "client" not in ss:
     ss.client = make_client(ss.session_id)
 client = ss.client
-if os.getenv("DOCWISE_RETRIEVAL_MODE") == "bm25":
-    st.caption("Keyword retrieval (BM25) · Semantic search disabled")
+from html import escape
 
-ACTIONS = {
-    "Ask PDF": None,
+
+def clear_chat():
+    client.reset_conversation(ss.conv_id)
+    ss.conv_id = uuid.uuid4().hex[:12]
+    ss.messages = []
+    ss.pending = None
+
+
+def remove(doc_id):
+    client.remove(doc_id)
+    ss.selected.pop(doc_id, None)
+    clear_chat()
+
+
+with st.container(key="mast", horizontal=True, vertical_alignment="center"):
+    st.markdown("""<div class="brand"><svg viewBox="0 0 48 42" fill="none" stroke="#ffc18f"
+    stroke-width="3.2" stroke-linejoin="round"><path d="M24 38Q17 32 2 34V4Q17 2 24 9Q31 2 46 4V34Q31 32 24 38V9"/></svg>
+    DocWise AI</div>""", unsafe_allow_html=True, width="stretch")
+    st.button("Clear chat", key="clear", on_click=clear_chat)
+
+st.markdown('<div class="section">Your documents</div>', unsafe_allow_html=True)
+docs = client.documents()
+with st.container(key="shelf"):
+    for d in docs:
+        did = d["doc_id"]
+        ready = d["status"] == "indexed"
+        with st.container(key="card_" + did, horizontal=True, vertical_alignment="center"):
+            ss.selected[did] = st.checkbox(
+                d["filename"] if ready else d["filename"] + " · " + d["status"],
+                value=ready, disabled=not ready, key="sel_" + did, width="stretch")
+            st.button("×", key="rm_" + did, help="Remove document", on_click=remove, args=(did,))
+    uploads = st.file_uploader("Add PDF", type=["pdf"], accept_multiple_files=True,
+                               label_visibility="collapsed", key=f"upload_{ss.get('batch', 0)}")
+
+if uploads:
+    errors = []
+    for up in uploads:
+        bar = st.progress(0.0, text="Processing " + up.name)
+        try:
+            rec = client.upload(up.getvalue(), up.name, progress=lambda stage, f: bar.progress(min(f, 1.0), text=stage))
+            if rec.get("duplicate"):
+                errors.append(f"{up.name} is already in your documents.")
+        except PDFValidationError as exc:
+            errors.append(str(exc))
+        except Exception:
+            errors.append(f"Could not index {up.name}. Check the PDF and model availability.")
+        finally:
+            bar.empty()
+    ss.batch = ss.get("batch", 0) + 1
+    ss.alerts = errors
+    st.rerun()
+
+for alert in ss.pop("alerts", []):
+    st.warning(alert)
+selected_ids = [d["doc_id"] for d in docs if d["status"] == "indexed" and ss.selected[d["doc_id"]]]
+info = client.llm_info
+modes = {
+    "Ask": (None, ""),
     "Summarize": ("summarize", "Give me a short summary of the selected documents."),
-    "Compare PDFs": ("compare", "Compare the selected documents: key topics, main figures and conclusions."),
-    "Analyse Graph": ("graph", "Describe the main charts or graphs: what they show, axes, units and trends."),
-    "Extract Table": ("tables", "Extract the main tables from the selected documents."),
+    "Compare": ("compare", "Compare the selected documents: key topics, main figures and conclusions."),
+    "Tables": ("tables", "Extract the main tables from the selected documents."),
 }
 
-# ----------------------------------------------------------------------------- sidebar
-with st.sidebar:
-    st.markdown("<div class='dw-brand'><span>◆</span>DocWise AI</div>", unsafe_allow_html=True)
-    uploads = st.file_uploader("Upload PDFs", type=["pdf"], accept_multiple_files=True, label_visibility="collapsed",
-                               help="PDFs from any domain. Max size is configurable (default 50 MB).")
-    for up in uploads or []:
-        key = f"{up.name}:{up.size}:{getattr(up, 'file_id', '')}"
-        if key in ss.processed_uploads:
-            continue
-        ss.processed_uploads.add(key)
-        with st.status(f"Processing {up.name}", expanded=False) as status:
-            bar = st.progress(0.0)
-            try:
-                rec = client.upload(up.getvalue(), up.name, progress=lambda stage, f: bar.progress(min(f, 1.0), text=stage))
-                ss.selected[rec["doc_id"]] = True
-                msg = "already uploaded (duplicate)" if rec.get("duplicate") else \
-                    f"indexed · {rec['n_pages']} pages · {rec['n_chunks']} chunks"
-                status.update(label=f"{up.name}: {msg}", state="complete")
-            except PDFValidationError as e:
-                status.update(label=f"{up.name}: {e}", state="error")
-            except Exception:  # noqa: BLE001
-                status.update(label=f"{up.name}: processing failed. Check the PDF and model availability.", state="error")
 
-    docs = client.documents()
-    st.markdown("<div style='font-size:.7rem;color:#8592a6;text-transform:uppercase;margin-top:.6rem'>Documents</div>",
-                unsafe_allow_html=True)
-    if not docs:
-        st.caption("No documents yet.")
-    for d in docs:
-        c1, c2 = st.columns([0.86, 0.14])
-        cls = {"indexed": "dw-ok", "failed": "dw-bad"}.get(d["status"], "dw-busy")
-        with c1:
-            ss.selected[d["doc_id"]] = st.checkbox(
-                d["filename"], value=ss.selected.get(d["doc_id"], True), key=f"sel_{d['doc_id']}",
-                disabled=d["status"] != "indexed")
-            st.markdown(f"<div class='dw-sub'>{d['n_pages']} pages · {d['size_bytes']/1e6:.1f} MB · "
-                        f"<span class='{cls}'>{d['status']}</span>"
-                        f"{' · ' + str(d['n_tables']) + ' tables' if d['n_tables'] else ''}</div>", unsafe_allow_html=True)
-        with c2:
-            if st.button("✕", key=f"rm_{d['doc_id']}", help="Remove document"):
-                client.remove(d["doc_id"])
-                ss.messages = []
-                ss.conv_id = uuid.uuid4().hex[:12]
-                ss.selected.pop(d["doc_id"], None)
-                st.rerun()
-    if docs:
-        s = client.stats()
-        st.markdown(f"<div class='dw-stats'>{s['documents']} docs · {s['pages']} pages · {s['chunks']} chunks · "
-                    f"{s['tables']} tables · {s['visual_pages']} visual pages</div>", unsafe_allow_html=True)
-    if st.button("⟲  New conversation", width="stretch"):
-        client.reset_conversation(ss.conv_id)
-        ss.conv_id = uuid.uuid4().hex[:12]
-        ss.messages = []
-        st.rerun()
-    with st.expander("Model Performance & Evaluation"):
-        evaluation.compact(client.experiments())
-        if st.button("Open full evaluation", key="open_eval"):
-            ss.show_eval = not ss.show_eval
-            st.rerun()
-    with st.expander("About Project"):
-        info = client.llm_info
-        engine = getattr(getattr(client, "svc", None), "engine", None)
-        revision = getattr(engine, "grounding_revision", "unknown")
-        st.caption("Hybrid RAG: PyMuPDF parsing → structure-aware chunking → MiniLM/BGE embeddings + FAISS, BM25 → "
-                   "Reciprocal Rank Fusion → cross-encoder reranking → safe Python calculator → Gemini Flash answer "
-                   "with verified citations. Pretrained models only; new PDFs need no retraining.")
-        st.caption(f"LLM: {info['provider']} · {info['model']} · {'live' if info['live'] else 'offline mode'} · "
-                   f"mode: {client.mode} · Grounding revision {revision}")
-        st.caption("Privacy: text and selected page images of your documents are sent to the configured LLM provider.")
-        ss.show_tech = st.toggle("Show technical evidence view", value=ss.get("show_tech", False))
+def choose(label):
+    ss.mode = label
+    ss.pending = modes[label] if label != "Ask" else None
 
-# ----------------------------------------------------------------------------- main
-info = client.llm_info
-selected_ids = [d["doc_id"] for d in docs if d["status"] == "indexed" and ss.selected.get(d["doc_id"], True)]
 
-if ss.show_eval:
-    with st.container(border=True):
-        evaluation.full(client.experiments())
-        if st.button("Close evaluation"):
-            ss.show_eval = False
-            st.rerun()
+ss.setdefault("mode", "Ask")
+with st.container(key="tabs", horizontal=True):
+    for label in modes:
+        st.button(label, key="act_" + label, type="primary" if ss.mode == label else "secondary",
+                  on_click=choose, args=(label,))
 
 if not docs:
-    st.markdown("<div class='dw-empty'><h1>Ask anything about your documents</h1><p>Upload one or more PDFs – reports, "
-                "papers, notes, policies, manuals – using the sidebar. DocWise AI answers with page-level citations, "
-                "reads tables and charts, and calculates with verified numbers.</p></div>", unsafe_allow_html=True)
-    st.caption("Supported: text PDFs (scanned pages via OCR where available). Document content may be sent to the "
-               "configured LLM provider.")
-elif not ss.messages:
-    st.markdown(f"#### {len(selected_ids)} document(s) selected")
-    st.caption("Ask a question, or use a quick action below. Everything happens in this conversation.")
+    st.markdown("### Ask anything about your documents")
+    st.write("Add a PDF to explore its text, tables and figures with page citations.")
+    if info["live"]:
+        st.caption("Document text and selected page images may be sent to the configured AI provider.")
+elif not selected_ids:
+    st.warning("Select a document by clicking its name.")
+elif not ss.messages and not ss.pending:
+    st.caption("Click a document to include or exclude it. Ask about text, figures or calculations.")
 
-if not info["live"] and docs:
-    st.info("Limited demo · Gemini is offline. Answers use an offline extractive fallback (quotes the best evidence). "
-            "Add GEMINI_API_KEY for generated answers, chart reading and summaries.", icon="ℹ️")
-
-for i, m in enumerate(ss.messages):
-    with st.chat_message(m["role"], avatar="🧑" if m["role"] == "user" else "📘"):
-        if m["role"] == "user":
-            st.markdown(m["content"])
-        else:
-            render_answer(m["data"], client, i, show_tech=ss.get("show_tech", False))
-
-# quick actions
-if docs:
-    cols = st.columns(len(ACTIONS))
-    for (label, spec), col in zip(ACTIONS.items(), cols):
-        if col.button(label, key=f"act_{label}", width="stretch"):
-            if spec is None:
-                st.toast("Type your question in the box below.")
-            else:
-                ss.pending = spec
-
-prompt = st.chat_input("Ask a question about the selected documents…", disabled=not docs)
+prompt = st.chat_input("Ask across your documents", disabled=not selected_ids)
 action = None
 if ss.pending:
     action, prompt = ss.pending
     ss.pending = None
-
-if prompt:
-    if not selected_ids:
-        st.warning("Select at least one indexed document in the sidebar.")
+if prompt and selected_ids:
+    if action == "compare" and len(selected_ids) < 2:
+        st.warning("Select at least two documents to compare.")
     else:
-        ss.messages.append({"role": "user", "content": prompt})
-        with st.chat_message("user", avatar="🧑"):
-            st.markdown(prompt)
-        with st.chat_message("assistant", avatar="📘"):
-            with st.spinner("Retrieving evidence and composing the answer…"):
-                try:
-                    data = client.chat(prompt, selected_ids, ss.conv_id, action)
-                except Exception:  # noqa: BLE001
-                    data = {"answer": "Request failed. Please check your document selection and try again.", "status": "error", "citations": [], "warnings": []}
-            render_answer(data, client, len(ss.messages), show_tech=ss.get("show_tech", False))
-        ss.messages.append({"role": "assistant", "data": data})
+        with st.spinner("Checking the selected documents…"):
+            try:
+                data = client.chat(prompt, selected_ids, ss.conv_id, action)
+            except Exception:
+                data = {"answer": "Request failed. Please check your selection and try again.", "status": "error"}
+        ss.messages.extend([{"role": "user", "content": prompt}, {"role": "assistant", "data": data}])
+
+
+def turn(i):
+    st.markdown(f'<div class="question">{escape(ss.messages[i]["content"])}</div>', unsafe_allow_html=True)
+    render_answer(ss.messages[i+1]["data"], client, i, show_tech=ss.get("tech", False))
+
+
+if ss.messages:
+    turn(len(ss.messages)-2)
+if len(ss.messages) > 2:
+    with st.expander("Earlier questions"):
+        for i in range(0, len(ss.messages)-2, 2):
+            turn(i)
+
+if not info["live"]:
+    st.caption("Offline mode · Answers use document excerpts. Live chart reading is unavailable.")
+with st.expander("About Project"):
+    st.write("DocWise AI · Multimodal Document Analysis using RAG · Mamta Kumari and Umang Kumar")
+    engine = getattr(getattr(client, "svc", None), "engine", None)
+    st.caption(f"{info['provider']} · {info['model']} · {client.mode} · Grounding revision {getattr(engine, 'grounding_revision', 'unknown')}")
+    st.caption("PyMuPDF → recursive chunks → FAISS + BM25 → rank fusion → reranking → verified answers")
+    if os.getenv("DOCWISE_RETRIEVAL_MODE") == "bm25":
+        st.caption("Keyword retrieval only")
+    st.toggle("Show technical evidence view", key="tech")
+with st.expander("Model Performance & Evaluation"):
+    evaluation.compact(client.experiments())
+    if st.toggle("Full evaluation"):
+        evaluation.full(client.experiments())

@@ -7,10 +7,15 @@ Both expose the same methods so the UI code does not care which mode is active.
 from __future__ import annotations
 
 import os
+from threading import Lock
 from typing import Optional
 
 from docwise.pipeline.service import DocWiseService, load_experiment_results
 from docwise.storage.workspace import Workspace
+
+
+# PyMuPDF table detection shares process state between Streamlit threads.
+_upload_lock = Lock()
 
 
 class LocalClient:
@@ -25,7 +30,8 @@ class LocalClient:
                 "warning": self.svc.llm_warning}
 
     def upload(self, data: bytes, filename: str, progress=None) -> dict:
-        return self.svc.upload(data, filename, progress)
+        with _upload_lock:
+            return self.svc.upload(data, filename, progress)
 
     def documents(self) -> list[dict]:
         return self.svc.documents()

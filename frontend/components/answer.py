@@ -47,7 +47,8 @@ def _table_with_chart(md_rows: list, header: list, key: str) -> None:
 
 def render_answer(msg: dict, client, idx: int, show_tech: bool = False) -> None:
     status = msg.get("status")
-    st.markdown(msg.get("answer", ""))
+    with st.container(key=f"response_{idx}"):
+        st.markdown(msg.get("answer", ""))
     _calc_box(msg.get("calculation"))
     for w in msg.get("warnings", []):
         st.markdown(f"<div class='dw-warn'>⚠ {html.escape(w)}</div>", unsafe_allow_html=True)
@@ -62,6 +63,17 @@ def render_answer(msg: dict, client, idx: int, show_tech: bool = False) -> None:
 
     cits = msg.get("citations") or []
     if cits and status == "answered":
+        badges = []
+        for c in cits:
+            pg = str(c["page_start"])
+            if c["page_end"] != c["page_start"]:
+                pg += "–" + str(c["page_end"])
+            badges.append(f'<span class="source">{html.escape(c["filename"])} · p. {pg}</span>')
+        st.markdown(" ".join(dict.fromkeys(badges)), unsafe_allow_html=True)
+        excerpt = cits[0].get("excerpt", "").strip()
+        if excerpt:
+            quote = excerpt[:240] + ("…" if len(excerpt) > 240 else "")
+            st.markdown(f'<div class="quote">“{html.escape(quote)}”</div>', unsafe_allow_html=True)
         with st.expander(f"Supporting evidence · {len(cits)} source(s)"):
             for c in cits:
                 pg = c["page_start"] if c["page_start"] == c["page_end"] else f"{c['page_start']}-{c['page_end']}"

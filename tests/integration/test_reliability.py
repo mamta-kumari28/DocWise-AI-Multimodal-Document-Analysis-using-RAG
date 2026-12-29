@@ -110,9 +110,9 @@ def test_app_table_and_new_chat(service, pdfs):
     at = AppTest.from_file(str(Path(__file__).resolve().parents[2] / "app.py"), default_timeout=45).run()
     at.session_state["client"].upload(pdfs["annual_report"].read_bytes(), "sample.pdf")
     at.run()
-    at.button(key="act_Extract Table").click().run()
+    at.button(key="act_Tables").click().run()
     assert not at.exception and at.session_state["messages"][-1]["data"]["tables"]
-    next(b for b in at.button if "New conversation" in b.label).click().run()
+    next(b for b in at.button if "Clear chat" in b.label).click().run()
     assert not at.exception and not at.session_state["messages"]
 
 
