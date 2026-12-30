@@ -1,17 +1,16 @@
-"""Verify the public UI using a disposable generated grid and no LLM actions."""
+"""Verify Reader uploads and deterministic UI routes without generative model calls."""
 
 import hashlib
 import os
-from pathlib import Path
 import re
 import sys
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
-from playwright.sync_api import Error, sync_playwright
-
 from check_deployment import MARKER, PUBLIC
+from playwright.sync_api import Error, sync_playwright
 
 
 def sample_pdf():
@@ -211,8 +210,18 @@ def verify(page, url):
                         long_check = "--apple" in sys.argv or (
                             os.getenv("GITHUB_ACTIONS") == "true" and host == "docwise-ai-mamta.streamlit.app")
                         if long_check:
-                            if not deployed or "Visual analysis on demand only" not in frame.locator("body").inner_text():
-                                print("::warning::Cannot verify revision and on-demand policy. Skipping upload.")
+                            if not deployed:
+                                return False
+                            policy = frame.get_by_text("Visual analysis on demand only", exact=True).first
+                            try:
+                                policy.wait_for(state="visible", timeout=12000)
+                            except Error:
+                                enabled = frame.get_by_text("Visual analysis enabled during upload", exact=True)
+                                if enabled.first.is_visible():
+                                    print("::warning::Reader reports eager visual analysis enabled. Upload blocked.")
+                                else:
+                                    print("::warning::Reader upload policy did not render. Upload blocked.")
+                                capture(frame, "reader-upload-policy")
                                 return False
                             print("::notice::Verified visual analysis on demand only")
                         frame.get_by_text("About Project", exact=True).first.click()
@@ -235,7 +244,7 @@ def verify(page, url):
                     ("DocWise", r"DocWise|upload pdfs"),
                     ("Streamlit", r"streamlit"),
                 ]:
-                    if re.search(pattern, body, re.I):
+                    if re.search(pattern, body, re.IGNORECASE):
                         states.add(label)
             except Error:
                 states.add("frame changed or unavailable")

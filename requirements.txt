@@ -6,7 +6,8 @@ transformers>=4.44
 huggingface-hub>=0.24
 faiss-cpu>=1.8
 rank-bm25==0.2.2
-# Statement geometry, caption and vector detection use this exact parser version.
+# The upload path reuses find_tables(paths=...) and relies on this version's
+# 3-point line join and minimum edge defaults. Recheck table parity before upgrading.
 pymupdf==1.26.7
 numpy>=1.26
 pandas>=2.2
