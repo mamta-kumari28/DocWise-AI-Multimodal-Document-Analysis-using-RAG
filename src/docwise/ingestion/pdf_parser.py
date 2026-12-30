@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import statistics
+import time
 from pathlib import Path
 from typing import Iterable, Union
 
@@ -113,6 +114,39 @@ def link_continuations(pages):
                 b.caption = f"{a.caption} — {b.caption}"
 
 
+def _needs_table_search(page, paths) -> bool:
+    """Rule out impossible grids only for PyMuPDF's default line detector.
+
+    An isolated horizontal band thinner than the default 3pt minimum
+    edge cannot supply a vertical rule. A single enclosing rectangle
+    adds at most two vertical rules. We only keep multi-column tables.
+    Defer all uncertain geometry and layout-assisted detection to MuPDF.
+    """
+    if (paths is None or page.rotation or getattr(pymupdf, "_get_layout", None)
+            or getattr(page, "layout_information", None) is not None):
+        return True
+    frame = None
+    bands = []
+    for path in paths:
+        rect = path["rect"]
+        if rect.height < 3:
+            bands.append((rect.y0, rect.y1))
+        elif frame is None and len(path["items"]) == 1 and path["items"][0][0] == "re":
+            frame = rect
+        else:
+            return True
+    if frame is not None and any(not frame.contains(p["rect"]) for p in paths):
+        return True
+    start = end = float("-inf")
+    for top, bottom in sorted(bands):
+        if top > end + 3:  # default join tolerance
+            start = top
+        end = max(end, bottom)
+        if end - start >= 3:
+            return True
+    return False
+
+
 class PDFParser:
     def __init__(self, ocr_enabled: bool = True, ocr_min_chars: int = 40, ocr_language: str = "eng",
                  visual_min_drawings: int = 25, visual_min_image_area: float = 0.12,
@@ -134,7 +168,7 @@ class PDFParser:
 
     # ------------------------------------------------------------------ public
     def parse(self, source: Union[str, Path, bytes], filename: str | None = None, doc_id: str | None = None,
-              sha256: str | None = None, progress=None) -> ParsedDocument:
+              sha256: str | None = None, progress=None, ocr_progress=None, timings=None) -> ParsedDocument:
         if isinstance(source, (str, Path)):
             path = Path(source)
             doc = pymupdf.open(path)
@@ -155,7 +189,7 @@ class PDFParser:
         try:
             for i, page in enumerate(doc):
                 try:
-                    pages.append(self._parse_page(page, i + 1, doc_id))
+                    pages.append(self._parse_page(page, i + 1, doc_id, ocr_progress, timings))
                 except Exception as e:  # noqa: BLE001 - a single bad page must not kill the document
                     log.warning("page %d of %s failed: %s", i + 1, filename, e)
                     warnings.append(f"page {i+1}: extraction failed ({type(e).__name__})")
@@ -174,22 +208,35 @@ class PDFParser:
                               n_pages=n_pages, size_bytes=size, pages=pages, metadata=meta, warnings=warnings)
 
     # ----------------------------------------------------------------- per page
-    def _parse_page(self, page: "pymupdf.Page", pno: int, doc_id: str) -> PageContent:
+    def _parse_page(self, page: "pymupdf.Page", pno: int, doc_id: str, ocr_progress=None, timings=None) -> PageContent:
         page_area = max(page.rect.width * page.rect.height, 1.0)
-        tables = self._extract_tables(page, pno, doc_id) if self.extract_tables else []
+        try:
+            paths = page.get_drawings()
+        except Exception:
+            paths = None
+        tables = []
+        if self.extract_tables and _needs_table_search(page, paths):
+            tables = self._extract_tables(page, pno, doc_id, None if page.rotation else paths)
         table_boxes = [t.bbox for t in tables if t.bbox]
 
         ocr_used = False
-        raw_text = page.get_text("text")
-        textpage = None
-        if self.ocr_enabled and len(raw_text.strip()) < self.ocr_min_chars:
+        # Images separate neighbouring captions. Keep those boundaries and
+        # reuse the native page for OCR gating, blocks and image metadata.
+        native = textpage = page.get_textpage(flags=pymupdf.TEXTFLAGS_DICT)
+        if self.ocr_enabled and len(textpage.extractText().strip()) < self.ocr_min_chars:
+            if ocr_progress:
+                ocr_progress(pno, page.parent.page_count)
+            started = time.perf_counter()
             try:
                 textpage = page.get_textpage_ocr(language=self.ocr_language, dpi=200, full=True,
                                                  tessdata=_tessdata_dir())
                 ocr_used = True
             except Exception as e:  # noqa: BLE001
                 log.info("OCR failed on page %d: %s", pno, e)
-        d = page.get_text("dict", textpage=textpage) if textpage else page.get_text("dict")
+            finally:
+                if timings is not None:
+                    timings["ocr_s"] = timings.get("ocr_s", 0) + time.perf_counter() - started
+        d = textpage.extractDICT()
 
         blocks = []
         sizes = []
@@ -224,7 +271,7 @@ class PDFParser:
 
         images = []
         try:
-            for k, info in enumerate(page.get_image_info(xrefs=True)):
+            for k, info in enumerate(native.extractIMGINFO(hashes=False)):
                 bb = info.get("bbox")
                 if not bb:
                     continue
@@ -236,10 +283,7 @@ class PDFParser:
                                         height=info.get("height", 0), area_ratio=round(area, 3)))
         except Exception:  # noqa: BLE001
             pass
-        try:
-            n_draw = len(page.get_cdrawings()) if hasattr(page, "get_cdrawings") else len(page.get_drawings())
-        except Exception:  # noqa: BLE001
-            n_draw = 0
+        n_draw = len(paths or [])
 
         img_area = sum(i.area_ratio for i in images)
         has_fig_caption = bool(FIGURE_HINT.search(text))
@@ -255,10 +299,10 @@ class PDFParser:
                            n_drawings=n_draw, is_visual=bool(reasons), visual_reason="; ".join(reasons),
                            ocr_used=ocr_used)
 
-    def _extract_tables(self, page, pno: int, doc_id: str) -> list[TableData]:
+    def _extract_tables(self, page, pno: int, doc_id: str, paths=None) -> list[TableData]:
         out: list[TableData] = []
         try:
-            found = page.find_tables()
+            found = page.find_tables(paths=paths)
         except Exception:  # noqa: BLE001
             return out
         for k, tab in enumerate(getattr(found, "tables", []) or []):

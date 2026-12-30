@@ -37,7 +37,8 @@ class LocalClient:
         return self.svc.documents()
 
     def remove(self, doc_id: str) -> bool:
-        return self.svc.remove(doc_id)
+        with _upload_lock:
+            return self.svc.remove(doc_id)
 
     def chat(self, message: str, doc_ids: Optional[list[str]], conv_id: str, action: Optional[str] = None) -> dict:
         with _upload_lock:

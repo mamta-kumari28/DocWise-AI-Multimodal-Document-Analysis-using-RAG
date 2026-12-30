@@ -205,6 +205,7 @@ class RecursiveChunker:
         out: list[Chunk] = []
         buf: list[tuple[str, int, int, bool]] = []  # (text, page, tokens, is_heading)
         buf_tok, sec, n = 0, "", 0
+        budget = size
 
         def has_body() -> bool:
             return any(not h for *_, h in buf)
@@ -231,9 +232,9 @@ class RecursiveChunker:
                 if has_body():
                     flush(carry=False)
                 sec = text[:120]
+                budget = max(size - (self.tc.count(f"[{sec}]") + 1 if sec else 0), size // 2)
                 buf.append((text, page, ntok, True)); buf_tok += ntok
                 continue
-            budget = max(size - (self.tc.count(f"[{sec}]") + 1 if sec else 0), size // 2)
             pieces = [text] if ntok <= budget else self._split_long(text, budget)
             for piece in pieces:
                 pt = self.tc.count(piece) if len(pieces) > 1 else ntok

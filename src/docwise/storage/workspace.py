@@ -15,7 +15,8 @@ import shutil
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from inspect import signature
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -111,23 +112,26 @@ class Workspace:
         with self._lock:
             existing = self.records.get(v.doc_id)
             if existing and existing.status in ("indexed", "processing", "queued"):
-                existing.message = "duplicate upload – this file (same SHA-256) is already in the workspace"
-                return existing, False
+                return replace(existing, message="duplicate upload – this file is already in the workspace"), False
             if len([r for r in self.records.values() if r.status != "failed"]) >= s["app"]["max_files_per_session"]:
                 raise PDFValidationError("too_many_files", "maximum number of documents for this session reached")
             rec = DocRecord(doc_id=v.doc_id, filename=safe_name, sha256=v.sha256, n_pages=v.n_pages,
                             size_bytes=v.size_bytes, status="queued", warnings=list(v.warnings))
+            path = self.pdf_path(v.doc_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
             self.records[v.doc_id] = rec
-        path = self.pdf_path(v.doc_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-        self._save_manifest()
+            self._save_manifest()
         return rec, True
 
     def process(self, doc_id: str, progress: Optional[Callable[[str, float], None]] = None,
                 visual_analyser: Optional[Callable] = None) -> DocRecord:
-        rec = self.records[doc_id]
-        rec.status = "processing"
+        with self._lock:
+            rec = self.records[doc_id]
+            if rec.status == "processing":
+                return rec
+            rec.status = "processing"
+            rec.visual_stats = {}
         try:
             self._process(rec, self.pdf_path(doc_id), progress, visual_analyser)
         except Exception as e:  # noqa: BLE001
@@ -153,39 +157,85 @@ class Workspace:
             if progress:
                 progress(stage, frac)
 
-        p("parsing", 0.05)
-        doc = self.parser.parse(path, filename=rec.filename, doc_id=rec.doc_id, sha256=rec.sha256,
-                                progress=lambda i, n: p(f"parsing page {i}/{n}", 0.05 + 0.55 * i / n))
+        # Percentages are stage weights. The counters advance only on completed work.
+        timing = {"ocr_s": 0.0}
+        p(f"Parsing PDF · 0/{rec.n_pages} pages", 0.02)
+        doc = self.parser.parse(
+            path, filename=rec.filename, doc_id=rec.doc_id, sha256=rec.sha256, timings=timing,
+            progress=lambda i, n: p(f"Parsing PDF · {i}/{n} pages", 0.02 + 0.43 * i / n),
+            ocr_progress=lambda i, n: p(f"OCR on page {i}/{n}", 0.02 + 0.43 * (i - 1) / n))
         t_parse = time.perf_counter()
+        timing["parse_s"] = t_parse - t0 - timing["ocr_s"]
+        p("Cleaning text and repeated headers", 0.45)
         clean_document(doc, get_settings()["ingestion"]["header_footer_min_ratio"])
+        t_clean = time.perf_counter()
+        timing["clean_s"] = t_clean - t_parse
         if visual_analyser is not None:
-            p("analysing visual pages", 0.62)
-            rec.visual_stats = visual_analyser(doc, path)
+            p("Checking cached visual descriptions", 0.46)
+
+            def visual_progress(page, i, n):
+                p(f"Analysing visual page {page} · {i + 1}/{n}", 0.46 + 0.09 * i / n)
+
+            # Older workspace clients supply two-argument analysis hooks.
+            options = {"progress": visual_progress} if "progress" in signature(visual_analyser).parameters else {}
+            rec.visual_stats = visual_analyser(doc, path, **options)
         t_vis = time.perf_counter()
-        p("chunking", 0.7)
+        timing["visual_s"] = t_vis - t_clean if visual_analyser else 0.0
+        p("Preparing tokenizer", 0.55 if visual_analyser else 0.46)
         tc = get_token_counter(None if self.lexical_only else self.embedder.model_id)
+        t_tok = time.perf_counter()
+        timing["tokenizer_s"] = t_tok - t_vis
+        p("Chunking text, tables and figures", 0.56)
         chunks = make_chunker(self.chunking, tc).chunk(doc)
         t_chunk = time.perf_counter()
-        p("embedding", 0.8)
-        vecs = None if self.lexical_only else self.embedder.encode_passages([c.text for c in chunks])
-        t_emb = time.perf_counter()
+        timing["chunk_s"] = t_chunk - t_tok
+        vecs = None
+        if not self.lexical_only:
+            encoder = self.embedder
+            options = {}
+            if chunks and isinstance(encoder, Embedder):
+                p(f"Loading embedding model · {self.embedding_key}", 0.59)
+                _ = encoder.model  # cached across uploads
+                options = dict(lengths=[c.n_tokens for c in chunks], progress=lambda i, n: p(
+                    f"Embedding · {i}/{n} chunks", 0.60 + 0.36 * i / n))
+            t_model = time.perf_counter()
+            timing["model_s"] = t_model - t_chunk
+            p(f"Embedding · 0/{len(chunks)} chunks", 0.60)
+            vecs = encoder.encode_passages([c.text for c in chunks], **options)
+            timing["embed_s"] = time.perf_counter() - t_model
+        else:
+            timing["model_s"] = timing["embed_s"] = 0.0
+
+        p("Building BM25 index" if self.lexical_only else "Building FAISS and BM25 indexes", 0.97)
         with self._lock:
+            if self.records.get(rec.doc_id) is not rec:
+                return  # removed or replaced while processing
+            started = time.perf_counter()
             self.docs[rec.doc_id] = doc
             self.chunks[rec.doc_id] = chunks
             self.vectors[rec.doc_id] = vecs
-            self._corpus = None  # rebuilt lazily with the new document
-            rec.status, rec.progress = "indexed", 1.0
+            try:
+                self._rebuild(incoming=rec.doc_id)
+                timing["index_s"] = time.perf_counter() - started
+                if self.persist:
+                    p("Saving document and vectors", 0.99)
+                    with open(self.dir / f"{rec.doc_id}.pkl", "wb") as f:
+                        pickle.dump({"doc": doc, "chunks": chunks, "vectors": vecs, "embedding": self.embedding_key,
+                                     "chunking": self.chunking.__dict__}, f)
+            except Exception:
+                self._corpus = None
+                self.docs.pop(rec.doc_id, None)
+                self.chunks.pop(rec.doc_id, None)
+                self.vectors.pop(rec.doc_id, None)
+                raise
             rec.n_chunks, rec.n_tables, rec.n_visual_pages = len(chunks), doc.n_tables, doc.n_visual_pages
             rec.warnings = list(dict.fromkeys(rec.warnings + doc.warnings))
-            rec.message = "indexed"
-            rec.timings = {"parse_s": round(t_parse - t0, 2), "visual_s": round(t_vis - t_parse, 2),
-                           "chunk_s": round(t_chunk - t_vis, 2), "embed_s": round(t_emb - t_chunk, 2),
-                           "total_s": round(time.perf_counter() - t0, 2)}
-        if self.persist:
-            with open(self.dir / f"{rec.doc_id}.pkl", "wb") as f:
-                pickle.dump({"doc": doc, "chunks": chunks, "vectors": vecs, "embedding": self.embedding_key,
-                             "chunking": self.chunking.__dict__}, f)
+            timing["total_s"] = time.perf_counter() - t0
+            rec.timings = {k: round(v, 4) for k, v in timing.items()}
+            rec.status, rec.progress, rec.message = "indexed", 1.0, "indexed"
             self._save_manifest()
+        if progress:
+            progress("Indexed", 1.0)
 
     def remove(self, doc_id: str) -> bool:
         with self._lock:
@@ -196,9 +246,9 @@ class Workspace:
             self.chunks.pop(doc_id, None)
             self.vectors.pop(doc_id, None)
             self._corpus = None
-        for p in (self.dir / f"{doc_id}.pkl", self.pdf_path(doc_id)):
-            p.unlink(missing_ok=True)
-        self._save_manifest()
+            for p in (self.dir / f"{doc_id}.pkl", self.pdf_path(doc_id)):
+                p.unlink(missing_ok=True)
+            self._save_manifest()
         return True
 
     def clear(self) -> None:
@@ -210,15 +260,20 @@ class Workspace:
         shutil.rmtree(self.dir, ignore_errors=True)
 
     # ------------------------------------------------------------------ index
-    def _rebuild(self) -> None:
-        ids = [d for d in self.records if self.records[d].status == "indexed" and d in self.chunks]
+    def _rebuild(self, incoming=None) -> None:
+        ids = [d for d in self.records if (d == incoming or self.records[d].status == "indexed") and d in self.chunks]
         chunks = [c for d in ids for c in self.chunks[d]]
         if self.lexical_only:
             from docwise.indexing.indexes import BM25Index
             self._corpus = ChunkCorpus(embedder=self.embedder, chunks=chunks,
                                        bm25=BM25Index([c.text for c in chunks]))
             return
-        vecs = np.vstack([self.vectors[d] for d in ids]) if ids else np.zeros((0, self.embedder.dim), "float32")
+        if not ids:
+            vecs = np.zeros((0, self.embedder.dim), "float32")
+        elif len(ids) == 1:
+            vecs = self.vectors[ids[0]]
+        else:
+            vecs = np.vstack([self.vectors[d] for d in ids])
         self._corpus = ChunkCorpus(embedder=self.embedder).build(chunks, vectors=vecs)
 
     # ------------------------------------------------------------------ persistence
@@ -237,7 +292,8 @@ class Workspace:
                 continue
             with open(pk, "rb") as f:
                 blob = pickle.load(f)  # only files this application wrote itself
-            if blob.get("embedding") != self.embedding_key or (blob["vectors"] is None) != self.lexical_only:
+            if (blob.get("embedding") != self.embedding_key or (blob["vectors"] is None) != self.lexical_only
+                    or blob.get("chunking") != self.chunking.__dict__):
                 continue  # stale index from another embedding model – needs re-upload
             self.records[d] = DocRecord(**r)
             self.docs[d], self.chunks[d], self.vectors[d] = blob["doc"], blob["chunks"], blob["vectors"]

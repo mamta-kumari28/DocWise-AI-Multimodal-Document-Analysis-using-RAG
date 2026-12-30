@@ -91,10 +91,15 @@ with st.container(key="mast", horizontal=True, vertical_alignment="center"):
 
 if uploads:
     errors = []
-    for up in uploads:
-        bar = st.progress(0.0, text="Processing " + up.name)
+    for number, up in enumerate(uploads, 1):
+        label = f"{number}/{len(uploads)} · {up.name}" if len(uploads) > 1 else up.name
+        bar = st.progress(0.0, text=f"Validating PDF · {label}")
+
+        def show_progress(stage, fraction):
+            bar.progress(fraction, text=f"{int(fraction * 100)}% · {stage} · {label}")
+
         try:
-            rec = client.upload(up.getvalue(), up.name, progress=lambda stage, f: bar.progress(min(f, 1.0), text=stage))
+            rec = client.upload(up.getvalue(), up.name, progress=show_progress)
             if rec.get("duplicate"):
                 errors.append(f"{up.name} is already in your documents.")
         except PDFValidationError as exc:
@@ -241,6 +246,14 @@ with st.expander("About Project"):
     st.write("DocWise AI · Multimodal Document Analysis using RAG · Mamta Kumari and Umang Kumar")
     engine = getattr(getattr(client, "svc", None), "engine", None)
     st.caption(f"{info['provider']} · {info['model']} · {client.mode} · Grounding revision {getattr(engine, 'grounding_revision', 'unknown')} · Reader")
+    if client.mode == "local-service":
+        if client.svc.visual_analyser() is None:
+            st.caption("Visual analysis on demand only")
+        else:
+            st.caption("Visual analysis enabled during upload")
+        if doc and "total_s" in doc["timings"]:
+            st.caption(f"Selected PDF indexed in {doc['timings']['total_s']:.2f} s · "
+                       f"{doc['n_pages']} pages · {doc['n_chunks']} chunks · {doc['n_tables']} tables")
     if commit := deployed_commit():
         st.caption(f"Reader commit {commit}")
     st.caption("PyMuPDF → recursive chunks → FAISS + BM25 → rank fusion → reranking → verified answers")

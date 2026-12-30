@@ -27,6 +27,13 @@ The PDF selector controls the page you see independently. Use the arrows and zoo
 Ask a question or use Summary, Tables, Figures or Compare. Click a citation to revisit the source, including citations in earlier turns.
 Removing a document resets the conversation. Clear chat keeps the PDFs.
 
+Upload detects figures locally. By default no pages go to a generative model until a question needs them.
+To opt in to potentially billable descriptions at upload, set the server environment variable
+`DOCWISE_MAX_VISUAL_PAGES` to a positive integer. It limits uncached pages per PDF. Missing, invalid,
+zero or negative values disable this step, as does offline mode. On-demand charts still work with a live provider.
+The bar shows weighted stages, with page and chunk counts, and reaches 100% after indexing.
+OCR, complex tables and the first embedding model load can take longer than other stages.
+
 **View Retrieved Evidence** shows original candidates, selected evidence, source text included in generation attempts and final citations.
 The menus expose one chunk at a time. Raw scores have different scales. They are not probabilities.
 **How the answer was generated** displays observations recorded during that request. Direct statement answers

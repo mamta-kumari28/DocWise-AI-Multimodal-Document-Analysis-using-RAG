@@ -71,14 +71,14 @@ def describe_visual_json(data: dict) -> str:
 
 
 def analyse_visual_pages(doc: ParsedDocument, pdf_path: Path, llm: LLMProvider, cache: VisualCache,
-                         max_pages: int = 12, dpi: int = 110) -> dict:
+                         max_pages: int = 12, dpi: int = 110, progress=None) -> dict:
     """Fill ``page.visual_description`` for up to ``max_pages`` visual pages. Returns stats."""
     stats = {"visual_pages": doc.n_visual_pages, "analysed": 0, "cached": 0, "skipped": 0, "errors": 0,
              "live_llm": llm.is_live, "input_tokens": 0, "output_tokens": 0}
     if not llm.is_live:
         stats["skipped"] = doc.n_visual_pages
         return stats
-    budget = max_pages
+    pending = []
     for p in doc.pages:
         if not p.is_visual:
             continue
@@ -86,11 +86,13 @@ def analyse_visual_pages(doc: ParsedDocument, pdf_path: Path, llm: LLMProvider, 
         if cached is not None:
             p.visual_description = describe_visual_json(cached)
             stats["cached"] += 1
-            continue
-        if budget <= 0:
+        elif len(pending) < max_pages:
+            pending.append(p)
+        else:
             stats["skipped"] += 1
-            continue
-        budget -= 1
+    for index, p in enumerate(pending):
+        if progress:
+            progress(p.page, index, len(pending))
         try:
             img = render_page_png(pdf_path, p.page, dpi=dpi)
             r = llm.generate(VISUAL_ANALYSIS, images=[img], json_mode=True, max_output_tokens=1500)

@@ -1,5 +1,6 @@
 """Verify the public UI using a disposable generated grid and no LLM actions."""
 
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -7,6 +8,7 @@ import sys
 import time
 from urllib.parse import urlsplit
 
+import requests
 from playwright.sync_api import Error, sync_playwright
 
 from check_deployment import MARKER, PUBLIC
@@ -33,6 +35,53 @@ def capture(frame, name):
     if path:
         Path(path).mkdir(parents=True, exist_ok=True)
         frame.page.screenshot(path=str(Path(path) / (name + ".png")))
+
+
+def check_long_upload(frame):
+    """Measure the same public filing as the offline run. Never submit a question."""
+    url = ("https://raw.githubusercontent.com/Ulfath16/rag-chatbot-apple-10k/"
+           "3b5d010061790a3038026c29a57fc042c436edc3/apple_10k_2024.pdf")
+    response = requests.get(url, timeout=25)
+    response.raise_for_status()
+    data = response.content
+    if hashlib.sha256(data).hexdigest() != "9ef301e18b3485226230c3ef56d6f11cf17d544d7062deb8cfcb1e4085b63b84":
+        raise ValueError("Unexpected PDF digest")
+
+    # Keep a browser-side record even when several progress events arrive together.
+    frame.evaluate("""() => {
+        window.uploadSteps = [];
+        window.watchUpload = new MutationObserver(() => {
+            const text = document.querySelector('[data-testid="stProgress"]')?.innerText;
+            if (text && text !== window.uploadSteps.at(-1)) window.uploadSteps.push(text);
+        });
+        window.watchUpload.observe(document.body, {subtree:true, childList:true, characterData:true});
+    }""")
+    started = time.monotonic()
+    try:
+        frame.locator("input[type=file]").set_input_files(
+            {"name": "apple.pdf", "mimeType": "application/pdf", "buffer": data})
+        frame.locator(".st-key-mast [data-testid=stCheckbox]").filter(has_text="apple.pdf").first.wait_for(
+            state="visible", timeout=200000)
+        elapsed = time.monotonic() - started
+        frame.locator('.paper img[alt="PDF page 1"]').first.wait_for(state="visible", timeout=15000)
+        frame.get_by_text("1 / 97", exact=True).first.wait_for(timeout=8000)
+        frame.get_by_text("About Project", exact=True).first.click()
+        details = frame.get_by_text("Selected PDF indexed in", exact=False).first.inner_text(timeout=8000)
+        if not re.fullmatch(r"Selected PDF indexed in [0-9.]+ s · 97 pages · [1-9]\d* chunks · [1-9]\d* tables", details):
+            raise ValueError("Unexpected index statistics")
+        print(f"::notice::Apple FY2024 upload to ready {elapsed:.2f} s. {details}")
+        capture(frame, "apple-indexed")
+        frame.get_by_text("About Project", exact=True).first.click()
+    finally:
+        steps = frame.evaluate("() => {window.watchUpload.disconnect(); return window.uploadSteps}")
+        old_stage = any("analysing visual" in s.lower() for s in steps)
+        past = any(re.match(r"(?:[7-9][0-9]|100)%", s) for s in steps)
+        print(f"::notice::Observed {len(steps)} upload updates, beyond 62 percent={past}, visual analysis={old_stage}")
+        if frame.locator('[class*="st-key-rm_"] button:visible').count():
+            frame.locator('[class*="st-key-rm_"] button:visible').first.click(timeout=5000)
+            frame.get_by_text("Upload a PDF to start reading.", exact=True).first.wait_for(timeout=10000)
+    if old_stage:
+        raise ValueError("Unexpected eager analysis")
 
 
 def exercise(frame):
@@ -159,7 +208,21 @@ def verify(page, url):
                                 return False
                         else:
                             print("::warning::Deployment has no visible Git commit")
+                        long_check = "--apple" in sys.argv or (
+                            os.getenv("GITHUB_ACTIONS") == "true" and host == "docwise-ai-mamta.streamlit.app")
+                        if long_check:
+                            if not deployed or "Visual analysis on demand only" not in frame.locator("body").inner_text():
+                                print("::warning::Cannot verify revision and on-demand policy. Skipping upload.")
+                                return False
+                            print("::notice::Verified visual analysis on demand only")
                         frame.get_by_text("About Project", exact=True).first.click()
+                        if long_check:
+                            try:
+                                check_long_upload(frame)
+                            except (Error, ValueError, requests.RequestException) as exc:
+                                print(f"::warning::Apple report check failed ({type(exc).__name__})")
+                                capture(frame, "apple-error")
+                                return False
                         frame.locator(".brand").first.scroll_into_view_if_needed()
                         return exercise(frame)
                 for label, pattern in [

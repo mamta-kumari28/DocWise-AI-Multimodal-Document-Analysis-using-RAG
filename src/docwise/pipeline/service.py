@@ -35,14 +35,23 @@ class DocWiseService:
         self.engine.llm_warning = self.llm_warning
         self.conversations: dict[str, Conversation] = {}
         self._cache = VisualCache(workspace.dir / "visual-cache")
-        self._max_visual = int(os.environ.get("DOCWISE_MAX_VISUAL_PAGES", 12))
+        # Eager page descriptions hold up the entire upload and can incur API costs.
+        # The parser still identifies figures. Graph questions render pages on demand.
+        try:
+            self._max_visual = max(0, int(os.environ.get("DOCWISE_MAX_VISUAL_PAGES", "0")))
+        except ValueError:
+            self._max_visual = 0
 
     # ------------------------------------------------------------------ documents
     def visual_analyser(self) -> Optional[Callable]:
-        if not self.llm.is_live:
+        if not self.llm.is_live or self._max_visual == 0:
             return None
-        return lambda doc, path: analyse_visual_pages(doc, path, self.llm, self._cache, max_pages=self._max_visual,
-                                                      dpi=get_settings()["ingestion"]["render_dpi"])
+
+        def analyse(doc, path, progress=None):
+            return analyse_visual_pages(doc, path, self.llm, self._cache, max_pages=self._max_visual,
+                                        dpi=get_settings()["ingestion"]["render_dpi"], progress=progress)
+
+        return analyse
 
     def upload(self, data: bytes, filename: str, progress=None) -> dict:
         rec, is_new = self.ws.register(data, filename)

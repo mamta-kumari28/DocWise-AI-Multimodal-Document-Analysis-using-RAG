@@ -56,10 +56,32 @@ class Embedder:
         v = self.model.encode(texts, batch_size=batch_size, normalize_embeddings=self.normalize,
                               convert_to_numpy=True, show_progress_bar=False)
         self.last_encode_seconds = time.perf_counter() - t
-        return v.astype("float32")
+        return v.astype("float32", copy=False)
 
-    def encode_passages(self, texts: list[str], batch_size: int = 32) -> np.ndarray:
-        return self._encode([self.passage_prefix + t for t in texts], batch_size)
+    def encode_passages(self, texts: list[str], batch_size: int = 32, *, lengths=None, progress=None) -> np.ndarray:
+        passages = [self.passage_prefix + t for t in texts]
+        if not passages or progress is None:
+            return self._encode(passages, batch_size)
+
+        # Group by the chunker's token counts to reduce padding on mixed prose
+        # and numeric tables. Scatter back before indexing, including duplicates.
+        started = time.perf_counter()
+        positions = {}
+        for i, text in enumerate(passages):
+            positions.setdefault(text, []).append(i)
+        ordered = sorted(positions, key=lambda t: lengths[positions[t][0]] if lengths is not None else len(t),
+                         reverse=True)
+        vectors = np.empty((len(passages), self.dim), dtype="float32")
+        done = 0
+        for start in range(0, len(ordered), batch_size):
+            batch = ordered[start:start + batch_size]
+            encoded = self._encode(batch, batch_size)
+            for text, vector in zip(batch, encoded, strict=True):
+                vectors[positions[text]] = vector
+                done += len(positions[text])
+            progress(done, len(passages))
+        self.last_encode_seconds = time.perf_counter() - started
+        return vectors
 
     def encode_queries(self, texts: list[str], batch_size: int = 32) -> np.ndarray:
         return self._encode([self.query_prefix + t for t in texts], batch_size)

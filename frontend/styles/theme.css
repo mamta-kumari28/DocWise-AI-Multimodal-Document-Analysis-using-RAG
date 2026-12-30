@@ -10,10 +10,10 @@ header[data-testid=stHeader],#MainMenu,[data-testid=stToolbar]{display:none}
 section[data-testid=stFileUploaderDropzone]{background:transparent!important;border:0!important;padding:0!important;min-height:0!important}
 [data-testid=stFileUploaderDropzoneInstructions],[data-testid=stFileUploaderFile],[data-testid=stFileUploaderDropzone] button>*{display:none!important}
 [data-testid=stFileUploaderDropzone]>span{width:100%}
-[data-testid=stFileUploaderDropzone] button{background:var(--blue);width:100%;height:48px;border:0;border-radius:9px;font-size:0;color:transparent}
+[data-testid=stFileUploaderDropzone] button{display:flex;align-items:center;justify-content:center;gap:0;box-sizing:border-box;padding:0 6px;white-space:nowrap;background:var(--blue);width:100%;height:48px;border:0;border-radius:9px;font-size:0;color:transparent}
 [data-testid=stFileUploaderDropzone] button:hover{background:#002798}
-[data-testid=stFileUploaderDropzone] button:before{content:"";width:23px;height:23px;background:center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 16V3M6 9L12 3 18 9M2 15V21H22V15'/%3E%3C/svg%3E")}
-[data-testid=stFileUploaderDropzone] button:after{content:"Upload PDFs";color:white;font-size:19px;font-weight:600;margin-left:9px}
+[data-testid=stFileUploaderDropzone] button:before{content:"";flex:none;width:23px;height:23px;background:center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 16V3M6 9L12 3 18 9M2 15V21H22V15'/%3E%3C/svg%3E")}
+[data-testid=stFileUploaderDropzone] button:after{content:"Upload PDFs";line-height:1.3;flex:none;color:white;font-size:19px;font-weight:600;margin-left:9px}
 [class*=st-key-card_]{background:#eff3fc;border:1px solid #d9e0ed;border-radius:10px;padding:3px 7px 3px 13px;gap:5px!important;flex-wrap:nowrap!important;max-width:310px!important}
 [class*=st-key-card_]:has(input:not(:checked)){background:white;border:1px dashed #aab6d0;color:#63708c;text-decoration:line-through}
 [class*=st-key-card_] label p{font-size:17px;overflow-wrap:anywhere}
