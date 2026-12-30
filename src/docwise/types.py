@@ -140,7 +140,8 @@ class RetrievedChunk:
 
     def debug(self) -> dict:
         return {
-            "chunk_id": self.chunk.chunk_id, "doc": self.chunk.filename, "page": self.chunk.page_label,
+            "chunk_id": self.chunk.chunk_id, "doc_id": self.chunk.doc_id, "page_start": self.chunk.page_start,
+            "page_end": self.chunk.page_end, "dense_score": self.dense_score, "bm25_score": self.bm25_score, "doc": self.chunk.filename, "page": self.chunk.page_label,
             "type": self.chunk.content_type, "rank": self.rank, "dense_rank": self.dense_rank,
             "bm25_rank": self.bm25_rank, "rrf_score": self.rrf_score, "rerank_score": self.rerank_score,
         }
@@ -179,7 +180,7 @@ class Answer:
         return {
             "question": self.question, "answer": self.answer, "status": self.status, "task": self.task, "tables": self.tables,
             "citations": [asdict(c) for c in self.citations], "calculation": self.calculation,
-            "evidence": [{**r.debug(), "text": r.chunk.text[:1200]} for r in self.evidence],
+            "evidence": [{**r.debug(), "text": r.chunk.text} for r in self.evidence],
             "retrieval_debug": self.retrieval_debug, "timings_ms": self.timings_ms,
             "usage": self.usage, "warnings": self.warnings,
         }

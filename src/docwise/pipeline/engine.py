@@ -27,6 +27,7 @@ from docwise.citations.verify import (
 from docwise.citations.summary import supported_summary
 from docwise.config import get_settings
 from docwise.generation.llm import LLMError, LLMProvider, MockLLM, get_llm_or_fallback
+from docwise.observations import generate, record
 from docwise.generation.prompts import CALC_PLAN, INSUFFICIENT, REWRITE, SYSTEM_QA, SYSTEM_SUMMARY, format_sources, qa_prompt
 from docwise.ingestion.pdf_parser import render_page_png
 from docwise.reasoning.numeric import OPERATIONS, CalculationError, Operand, calculate, calculate_steps
@@ -138,7 +139,7 @@ class DocWiseEngine:
             return re.sub(r"\b(?:19|20)\d{2}\b",replacement[1],previous)
         if self.llm.is_live:
             try:
-                r = self.llm.generate(REWRITE.format(history=conv.render(), question=question), max_output_tokens=120)
+                r = generate(self.llm, "Follow-up rewrite", [], REWRITE.format(history=conv.render(), question=question), max_output_tokens=120)
                 q = r.text.strip().split("\n")[0]
                 if 3 < len(q) < 400:
                     return q
@@ -158,7 +159,7 @@ class DocWiseEngine:
         if not CALC_HINT.search(question) or not self.llm.is_live or (spec and len(spec[1])==1 and not re.search(r"ratio|margin|sum|average",question,re.I)):
             return None, []
         try:
-            r = self.llm.generate(CALC_PLAN.format(ops=", ".join(sorted(OPERATIONS)), question=question,
+            r = generate(self.llm, "Calculation plan", evidence, CALC_PLAN.format(ops=", ".join(sorted(OPERATIONS)), question=question,
                                                    sources=format_sources(evidence)), json_mode=True, max_output_tokens=600)
             plan = r.json()
         except (LLMError, ValueError):
@@ -214,6 +215,7 @@ class DocWiseEngine:
                 ans.retrieval_debug.update(decision="citation_verification_failure",verification_failure="table_cell")
                 return ans
         text = bind_formula(text, ans.calculation, evidence)
+        record("Verify citations", sources=len(evidence))
         rep = verify_citations(text, evidence, ans.calculation)
         strict = (self.llm.is_live or ans.retrieval_debug.get("statement_row")) and ans.task in ("qa","graph")
         # Keep grid headers attached to their validated cells. Prose recovery
@@ -409,7 +411,7 @@ class DocWiseEngine:
                 labels.append(f"Image {idx} corresponds to page {pg} and sources {', '.join(source_ids)}.")
             visual_note="\n"+"\n".join(labels)+" Describe only visible series, units, axes and legends. Omit unreadable values. Do not use a table unless requested."
         try:
-            r = self.llm.generate(qa_prompt(query, evidence, calc if calc and calc.get("used") else None,
+            r = generate(self.llm, "Answer generation", evidence, qa_prompt(query, evidence, calc if calc and calc.get("used") else None,
                                             conversation.render() if conversation and query != question else "", len(imgs)),
                                   system=SYSTEM_QA+visual_note, images=imgs)
         except LLMError:
@@ -455,7 +457,7 @@ class DocWiseEngine:
             return
         imgs,refs=self._page_images(combined)
         try:
-            response=self.llm.generate(qa_prompt(query,combined,n_images=len(imgs)),system=SYSTEM_QA,images=imgs)
+            response=generate(self.llm, "Answer retry", combined, qa_prompt(query,combined,n_images=len(imgs)),system=SYSTEM_QA,images=imgs)
         except LLMError:
             dbg["retry"]["decision"]="api_failure"
             ans.warnings.append("The additional evidence could not be checked because the model request failed.")
@@ -516,7 +518,7 @@ class DocWiseEngine:
             for sec in sections:
                 text = "\n".join(f"[p.{rc.chunk.page_start}] {rc.chunk.text}" for rc in sec)
                 try:
-                    r = self.llm.generate(f"Summarise this part of '{sec[0].chunk.filename}' in 3-6 bullet points with page refs."
+                    r = generate(self.llm, "Section summary", sec, f"Summarise this part of '{sec[0].chunk.filename}' in 3-6 bullet points with page refs."
                                           f"\n<source>\n{text}\n</source>", system=SYSTEM_SUMMARY, max_output_tokens=500)
                     partials.append(f"### {sec[0].chunk.filename} (pp.{sec[0].chunk.page_start}-{sec[-1].chunk.page_end})\n{r.text}")
                     used += sec
@@ -530,7 +532,7 @@ class DocWiseEngine:
             final = partials[0]
         else:
             try:
-                r = self.llm.generate(f"Combine these partial summaries into {style}. Keep page refs [p.N]. "
+                r = generate(self.llm, "Combine summaries", [], f"Combine these partial summaries into {style}. Keep page refs [p.N]. "
                                       f"Do not add facts.\n<source>\n" + "\n\n".join(partials) + "\n</source>",
                                       system=SYSTEM_SUMMARY, max_output_tokens=1500)
                 final = r.text
@@ -584,10 +586,11 @@ class DocWiseEngine:
         if type(self.llm) is MockLLM and not self.llm.scripted:
             excerpts = comparison_excerpts(aspect, evidence)
             text = "[Offline source excerpts]\n" + "\n".join(excerpts) if len(excerpts) >= 2 else INSUFFICIENT
+            record("Offline comparison excerpts")
             self._finish(ans, text, evidence)
         else:
             try:
-                r = self.llm.generate(prompt, system=SYSTEM_QA)
+                r = generate(self.llm, "Comparison", evidence, prompt, system=SYSTEM_QA)
             except LLMError as e:
                 ans.status, ans.answer = "error", str(e)
                 return ans

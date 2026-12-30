@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 from typing import Callable, Optional
 
+from docwise.observations import observe_chat, record
 from docwise.config import PROJECT_ROOT, get_settings
 from docwise.generation.llm import LLMProvider, get_llm_or_fallback
 from docwise.multimodal.visual import VisualCache, analyse_visual_pages
@@ -79,6 +80,7 @@ class DocWiseService:
     def reset_conversation(self, conv_id: str) -> None:
         self.conversations.pop(conv_id, None)
 
+    @observe_chat
     def chat(self, message: str, doc_ids: Optional[list[str]] = None, conv_id: str = "default",
              action: Optional[str] = None) -> dict:
         """Single entry for the chat box: routes to QA / summary / compare / graph / tables."""
@@ -89,9 +91,18 @@ class DocWiseService:
         for item in plans:
             task=action or item.task
             if action=="qa" and item.task in {"inventory","metadata","graph","summarize","caption_search"}:task=item.task
+            record("Route", task=task, query=item.query)
             out=self._execute(item.query,ids,conv_id,task)
             out["question"]=message
             out.setdefault("retrieval_debug",{}).update(language=item.language,normalized_query=item.query,route=task)
+            if out["retrieval_debug"].get("mode") == "statement":
+                record("Statement row lookup")
+            if out.get("calculation") and out["calculation"].get("used"):
+                record("Verified calculation", formula=out["calculation"].get("formula"))
+            if out.get("tables"):
+                record("Table output", tables=len(out["tables"]))
+            if out.get("retrieval_debug", {}).get("citation_check") is not None:
+                record("Citation check", status=out["status"])
             localize(out,item.language,self.llm)
             parts.append(out)
         return parts[0] if len(parts)==1 else combine(parts,message)

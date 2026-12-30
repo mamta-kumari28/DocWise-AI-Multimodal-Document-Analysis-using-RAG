@@ -63,6 +63,9 @@ class ChunkCorpus:
         return np.array([c.doc_id in doc_ids for c in self.chunks], dtype=bool)
 
 
+from docwise.observations import record, _events
+
+
 class HybridRetriever:
     def __init__(self, corpus: ChunkCorpus, reranker=None, rrf_k: int = 60):
         self.corpus = corpus
@@ -72,6 +75,8 @@ class HybridRetriever:
 
     def bm25(self, query: str, k: int, doc_ids=None) -> list[RetrievedChunk]:
         hits = self.corpus.bm25.search(query, k, self.corpus.mask(doc_ids)) if self.corpus.bm25 else []
+        if self.corpus.bm25:
+            record("BM25", hits=len(hits))
         return [RetrievedChunk(chunk=self.corpus.chunks[i], score=s, rank=r, bm25_rank=r, bm25_score=s)
                 for r, (i, s) in enumerate(hits, 1)]
 
@@ -80,7 +85,9 @@ class HybridRetriever:
             return []
         if qvec is None:
             qvec = self.corpus.embedder.encode_queries([query])[0]
+            record("Query embedding")
         hits = self.corpus.dense.search(qvec, k, self.corpus.mask(doc_ids))
+        record("FAISS", hits=len(hits))
         return [RetrievedChunk(chunk=self.corpus.chunks[i], score=s, rank=r, dense_rank=r, dense_score=s)
                 for r, (i, s) in enumerate(hits, 1)]
 
@@ -113,6 +120,8 @@ class HybridRetriever:
                 cands.append(rc)
         else:
             raise ValueError(f"unknown retrieval mode {mode!r}")
+        if mode == "hybrid":
+            record("Reciprocal rank fusion", candidates=len(cands))
         timings["retrieval_ms"] = (time.perf_counter() - t0) * 1000
         if rerank and self.reranker is not None and cands:
             t1 = time.perf_counter()
@@ -122,5 +131,12 @@ class HybridRetriever:
             out = cands[:final_k]
             for r, c in enumerate(out, 1):
                 c.rank = r
+        if _events.get() is not None:
+            # The reranker mutates ranks in place. Original order is still in cands.
+            rows = [r.debug() | {"rank": i, "text": r.chunk.text} for i, r in enumerate(cands, 1)]
+            record("Search pool", query=query, pool=rows, count=len(rows), ms=timings["retrieval_ms"])
+            if "rerank_ms" in timings:
+                record("Cross-encoder reranking", count=len(cands[:rerank_top_n]), ms=timings["rerank_ms"])
+            record("Search results", returned=[r.chunk.chunk_id for r in out], count=len(out))
         self.last_timings = timings
         return out

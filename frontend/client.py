@@ -40,13 +40,20 @@ class LocalClient:
         return self.svc.remove(doc_id)
 
     def chat(self, message: str, doc_ids: Optional[list[str]], conv_id: str, action: Optional[str] = None) -> dict:
-        return self.svc.chat(message, doc_ids, conv_id, action)
+        with _upload_lock:
+            return self.svc.chat(message, doc_ids, conv_id, action)
 
     def reset_conversation(self, conv_id: str) -> None:
         self.svc.reset_conversation(conv_id)
 
     def page_image(self, doc_id: str, page: int) -> bytes:
-        return self.svc.page_image(doc_id, page)
+        with _upload_lock:
+            return self.svc.page_image(doc_id, page)
+
+    def reader_image(self, doc_id, page, excerpt, zoom):
+        from frontend.reader import render
+        with _upload_lock:
+            return render(self.svc.ws.pdf_path(doc_id), page, excerpt, zoom)
 
     def stats(self) -> dict:
         return self.svc.stats()
