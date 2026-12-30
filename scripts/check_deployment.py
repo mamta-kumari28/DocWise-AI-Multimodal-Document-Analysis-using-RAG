@@ -9,7 +9,7 @@ from streamlit.proto.BackMsg_pb2 import BackMsg
 from streamlit.proto.ForwardMsg_pb2 import ForwardMsg
 from websockets.sync.client import connect
 
-PUBLIC = os.environ.get("DOCWISE_PUBLIC_URL", "").rstrip("/")
+PUBLIC = (os.environ.get("DOCWISE_PUBLIC_URL") or "https://docwise-ai-mamta.streamlit.app").rstrip("/")
 MARKER = "Grounding revision 8 · Reader"
 
 

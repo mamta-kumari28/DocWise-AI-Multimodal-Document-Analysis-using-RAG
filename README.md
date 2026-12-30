@@ -5,7 +5,7 @@
 A collaborative project by **Mamta Kumari and Umang Kumar**. The original MIT declaration is in
 [pyproject.toml](pyproject.toml). The [source history](https://github.com/umang-kumar03/DocWise-AI-/tree/4255f978355c90fb2ffb81a19bee9df419a9417c) and both destination commits were merged without rebasing.
 
-**Reader deployment pending.** No independent Community Cloud URL has been confirmed. See [deployment](#deployment).
+**[Open DocWise AI Reader](https://docwise-ai-mamta.streamlit.app/)** · [Deployment checks](https://github.com/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/actions/workflows/deployment.yml). See [deployment](#deployment).
 
 ![Reader navigating to cited figures on the original statement](docs/screenshots/reader/appleanswer.png)
 
@@ -202,7 +202,7 @@ environment, real-world questions are not human-verified, and the gate threshold
 2. Select `mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG`, branch `main`, file `app.py`. Choose Python 3.12 in Advanced settings and request the subdomain `docwise-ai-mamta` if available.
 3. Leave Secrets empty for offline generation. For live use, configure a separate `GEMINI_API_KEY` in Streamlit Secrets only after authorization. Do not copy another deployment's credentials. Model weights still need network access at first load.
 4. Deploy and check the Reader layout. The repo supplies requirements.txt, packages.txt for English OCR, and .streamlit/config.toml. For constrained environments, use the BM25 setup above.
-5. Save the actual URL in the GitHub Actions repository variable `DOCWISE_PUBLIC_URL`. Run **Check Mamta Reader deployment** manually in offline mode. Check the Cloud build commit against main, then test source highlighting, switching documents, export and removal. The revision marker alone does not identify the deployed commit.
+5. Run **Check Mamta Reader deployment** manually. The workflow targets the public Reader URL above. Use the repository variable `DOCWISE_PUBLIC_URL` only if the app moves. Check the Cloud build commit against main, then test source highlighting, switching documents, export and removal. About Project shows the Git commit when the hosting environment includes the checkout metadata. The workflow records this separately from the grounding revision.
 
 The single-process Streamlit reader highlights unique passages or aligned statement cells on an in-memory page copy.
 The optional remote FastAPI client shows the original page image without this highlight overlay.

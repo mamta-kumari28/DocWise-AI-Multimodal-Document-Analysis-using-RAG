@@ -1,5 +1,7 @@
 """Verify the public UI using a disposable generated grid and no LLM actions."""
 
+import os
+from pathlib import Path
 import re
 import sys
 import time
@@ -26,6 +28,13 @@ def sample_pdf():
         return pdf.tobytes()
 
 
+def capture(frame, name):
+    path = os.getenv("DOCWISE_CAPTURE_DIR")
+    if path:
+        Path(path).mkdir(parents=True, exist_ok=True)
+        frame.page.screenshot(path=str(Path(path) / (name + ".png")))
+
+
 def exercise(frame):
     # Plain text and seven strokes, below the visual threshold. The first
     # question has no referent and must stop before retrieval or generation.
@@ -43,21 +52,52 @@ def exercise(frame):
         frame.locator('.question').first.wait_for(timeout=15000)
         stage = "clarification response"
         frame.get_by_text("Which subject and document should I use?", exact=True).first.wait_for(timeout=25000)
-        stage = "structured projection"
-        box.fill("Show a table of Paper and Glass for 2023 and 2022")
-        frame.locator('[data-testid="stChatInputSubmitButton"]').click(timeout=10000)
-        frame.get_by_text("Copied 4 cells from the source.", exact=False).first.wait_for(timeout=25000)
-        print("::notice::Reordered two rows by two years through the structured engine")
+        for action in ("Summary", "Compare", "Tables", "Figures"):
+            if not frame.locator(f".st-key-act_{action} button:visible").first.is_enabled():
+                print(f"::warning::{action} control is disabled")
+                return False
+        # Only exercise open-ended table projection on a confirmed offline deployment.
+        # If a layout changes, this question could otherwise fall back to generation.
+        if "Offline ·" in frame.locator("body").inner_text():
+            stage = "structured projection"
+            box.fill("Show a table of Paper and Glass for 2023 and 2022")
+            frame.locator('[data-testid="stChatInputSubmitButton"]').click(timeout=10000)
+            frame.get_by_text("Copied 4 cells from the source.", exact=False).first.wait_for(timeout=25000)
+            print("::notice::Reordered two rows by two years through the structured engine")
         stage = "metadata"
         box.fill("List the document names and page counts in a table.")
         frame.locator('[data-testid="stChatInputSubmitButton"]').click(timeout=10000)
         frame.get_by_text("Document properties from the PDF index.", exact=True).first.wait_for(timeout=25000)
         frame.get_by_text("Download complete table", exact=True).first.wait_for(timeout=10000)
         print("::notice::Document metadata and complete table export rendered")
+        stage = "citation and source preview"
+        source = frame.locator('[class*="st-key-source_"] button:visible').first
+        source.wait_for(timeout=15000)
+        label = source.inner_text()
+        if not all(word in label for word in ("materials.pdf", "p. 1", "S1")):
+            return False
+        source.click()
+        frame.locator(".st-key-plus button:visible").first.click()
+        frame.get_by_text("125%", exact=True).first.wait_for(timeout=10000)
+        frame.locator(".st-key-minus button:visible").first.click()
+        frame.get_by_text("100%", exact=True).first.wait_for(timeout=10000)
+        frame.locator('.paper img[alt="PDF page 1"]').first.wait_for(timeout=10000)
+        frame.page.mouse.move(1, 1)
+        frame.locator(".brand").first.scroll_into_view_if_needed()
+        capture(frame, "reader-citation")
         stage = "table extraction"
         frame.locator(".st-key-act_Tables button:visible").first.click()
         frame.get_by_text("Found 1 relevant table(s).", exact=True).first.wait_for(timeout=25000)
         print("::notice::Synthetic PDF indexed, ambiguous question clarified and one table extracted")
+        capture(frame, "reader-table")
+        stage = "clear and remove"
+        frame.locator(".st-key-clear button:visible").first.click()
+        frame.locator(".question").first.wait_for(state="hidden", timeout=10000)
+        frame.locator('[class*="st-key-rm_"] button:visible').first.click()
+        frame.get_by_text("Upload a PDF to start reading.", exact=True).first.wait_for(timeout=10000)
+        if frame.locator('[data-testid="stException"]').count():
+            return False
+        print("::notice::Verified citation, PDF preview, Clear chat and document removal")
         return True
     except Error:
         body = frame.locator("body").inner_text(timeout=3000)
@@ -81,7 +121,8 @@ def exercise(frame):
         return False
     finally:
         try:
-            frame.get_by_role("button", name="×", exact=True).first.click(timeout=5000)
+            if frame.locator('[class*="st-key-rm_"] button:visible').count():
+                frame.locator('[class*="st-key-rm_"] button:visible').first.click(timeout=5000)
         except Error:
             pass
 
@@ -100,6 +141,7 @@ def verify(page, url):
                 body = frame.locator("body").inner_text(timeout=1500)
                 if "About Project" in body:
                     states.add("About Project present")
+                    capture(frame, "reader-home")
                     if MARKER not in body:
                         frame.get_by_text("About Project", exact=True).first.click(timeout=2500)
                     frame.get_by_text(MARKER, exact=False).first.wait_for(state="visible", timeout=5000)
@@ -109,6 +151,16 @@ def verify(page, url):
                         for flag in ("local-service", "fastapi", "offline mode", "· live ·"):
                             if flag in about:
                                 print(f"::notice::Runtime flag {flag}")
+                        deployed = re.search(r"Reader commit ([0-9a-f]{40})", frame.locator("body").inner_text())
+                        if deployed:
+                            print("::notice::Reader commit " + deployed[1])
+                            if os.getenv("GITHUB_SHA", deployed[1]) != deployed[1]:
+                                print("::warning::Reader checkout differs from test checkout")
+                                return False
+                        else:
+                            print("::warning::Deployment has no visible Git commit")
+                        frame.get_by_text("About Project", exact=True).first.click()
+                        frame.locator(".brand").first.scroll_into_view_if_needed()
                         return exercise(frame)
                 for label, pattern in [
                     ("sign-in", r"sign in|log in|continue with github"),

@@ -7,6 +7,7 @@ Modes:
 """
 from __future__ import annotations
 
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -221,10 +222,27 @@ with left, st.container(key="reader", border=True):
         st.markdown('<div class="empty">Upload a PDF to start reading.</div>',unsafe_allow_html=True)
         if info["live"]:
             st.caption("Selected text and page images may be sent to the configured AI provider.")
+
+@st.cache_data(ttl=30, show_spinner=False)
+def deployed_commit():
+    """ZIP installations and some hosted builds have no Git metadata."""
+    if (ROOT / ".git").exists():
+        try:
+            sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT,
+                                          text=True, timeout=2, stderr=subprocess.DEVNULL).strip()
+            if len(sha) == 40 and all(ch in "0123456789abcdef" for ch in sha):
+                return sha
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
 with st.expander("About Project"):
     st.write("DocWise AI · Multimodal Document Analysis using RAG · Mamta Kumari and Umang Kumar")
     engine = getattr(getattr(client, "svc", None), "engine", None)
     st.caption(f"{info['provider']} · {info['model']} · {client.mode} · Grounding revision {getattr(engine, 'grounding_revision', 'unknown')} · Reader")
+    if commit := deployed_commit():
+        st.caption(f"Reader commit {commit}")
     st.caption("PyMuPDF → recursive chunks → FAISS + BM25 → rank fusion → reranking → verified answers")
 with st.expander("Model Performance & Evaluation"):
     evaluation.compact(client.experiments())
