@@ -22,11 +22,10 @@ reranker:
 
 llm:
   provider: gemini                     # gemini | mock
-  # Imported Flash id, availability unverified. Configurable; verify availability with scripts/check_gemini.py before use.
+  # Flash model for generateContent. Configurable; verify availability with scripts/check_gemini.py before use.
   model_id: gemini-3.6-flash
   temperature: 0.1
   max_output_tokens: 2048
-  max_retries: 3
   timeout_s: 90
   # Rough USD cost per 1M tokens used only for cost *estimates*; update from the official pricing page.
   price_input_per_m: null

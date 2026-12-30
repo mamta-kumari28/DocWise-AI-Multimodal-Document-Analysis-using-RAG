@@ -142,6 +142,8 @@ class DocWiseService:
             conv.add("assistant", out.get("answer", "")[:1000])
         out["task"] = task
         out["llm"] = {"provider": self.llm.name, "model": self.llm.model, "live": self.llm.is_live}
+        if out.get("retrieval_debug", {}).get("offline"):
+            out["llm"] = {"provider": "offline", "model": "extractive", "live": False}
         return out
 
     def ask(self, question, doc_ids=None, conv_id="default"):

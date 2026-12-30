@@ -55,7 +55,7 @@ def test_retry_and_redaction(monkeypatch, caplog):
     obj.client = SimpleNamespace(models=SimpleNamespace(generate_content=busy))
     with pytest.raises(LLMError) as err:
         obj.generate("test")
-    assert obj.attempts == 2
+    assert obj.attempts == 1  # 429 must not be retried automatically
     assert "sensitive-content" not in str(err.value) + caplog.text
 
 

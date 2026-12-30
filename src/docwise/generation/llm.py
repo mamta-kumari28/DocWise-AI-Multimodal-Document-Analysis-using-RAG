@@ -1,7 +1,7 @@
 """LLM provider interface.
 
 * ``GeminiProvider`` – official ``google-genai`` SDK, multimodal (text + PNG page images),
-  retries with exponential back-off, request timeout, token-usage accounting.
+  single attempt with a failure cooldown, request timeout, token-usage accounting.
 * ``MockLLM`` – deterministic offline provider for tests. It can be scripted with canned
   responses; by default it answers *extractively* (copies the best-matching evidence sentence
   and cites it). It is NOT a language model and its outputs must never be reported as
@@ -28,6 +28,41 @@ log = logging.getLogger(__name__)
 
 class LLMError(RuntimeError):
     pass
+
+
+class GeminiFailure(LLMError):
+    """Only allowlisted descriptions may reach logs, traces or the UI."""
+
+    def __init__(self, code, category, message):
+        self.code = code
+        self.category = category
+        self.message = message
+        status = f" (HTTP {code})" if code else ""
+        super().__init__(f"Gemini{status} {message}")
+
+
+def classify_failure(exc):
+    response = getattr(exc, "response", None)
+    code = getattr(exc, "code", None) or getattr(response, "status_code", None) or getattr(exc, "status_code", None)
+    detail = f"{exc} {getattr(exc, 'status', '')} {getattr(exc, 'details', '')}".lower()
+    if not str(code).isdigit():
+        match = re.match(r"([45]\d\d)\b", detail)
+        code = match[1] if match else None
+    code = int(code) if code else None
+    if code in (401, 403) or any(tag in detail for tag in (
+            "api_key_invalid", "api_key_expired", "api key not valid", "api key expired")):
+        return GeminiFailure(code, "authentication", "denied access. Check the API key and project permissions.")
+    if code == 404:
+        return GeminiFailure(code, "model", "could not find the configured model. Check the model ID and API version.")
+    if code == 429 or "resource_exhausted" in detail:
+        if any(x in detail for x in ("perday", "per day", "daily", "limit: 0", "billing", "quota exhausted")):
+            return GeminiFailure(code, "quota", "quota is exhausted. Check the project limits before retrying.")
+        return GeminiFailure(code, "rate_limit", "request limit reached. Wait before retrying or check project quota.")
+    if code in (408, 504) or "timeout" in type(exc).__name__.lower() or "timed out" in detail:
+        return GeminiFailure(code, "timeout", "timed out. Try again later.")
+    if code and 400 <= code < 500:
+        return GeminiFailure(code, "invalid_request", "rejected the request. Check input size and model settings.")
+    return GeminiFailure(code, "unavailable", "is unavailable. Try again later.")
 
 
 class LLMUnavailable(LLMError):
@@ -82,9 +117,9 @@ class GeminiProvider(LLMProvider):
                 _daily_usage.clear()
                 _daily_usage[today] = 0
             if self.attempts >= int(os.getenv("DOCWISE_SESSION_CALLS", "30")):
-                raise LLMError("Session Gemini request limit reached.")
+                raise GeminiFailure(None, "session_limit", "Session request limit reached.")
             if _daily_usage[today] >= int(os.getenv("DOCWISE_DAILY_CALLS", "100")):
-                raise LLMError("Daily Gemini request limit reached.")
+                raise GeminiFailure(None, "daily_limit", "Daily request limit reached.")
             self.attempts += 1
             _daily_usage[today] += 1
 
@@ -108,7 +143,7 @@ class GeminiProvider(LLMProvider):
         self.model = model or cfg["model_id"]
         self.temperature = cfg.get("temperature", 0.1)
         self.max_output_tokens = cfg.get("max_output_tokens", 2048)
-        self.max_retries = cfg.get("max_retries", 3)
+        self._blocked_until = 0.0
 
     def generate(self, prompt, system="", images=None, json_mode=False, max_output_tokens=None) -> LLMResponse:
         types = self._types
@@ -120,27 +155,30 @@ class GeminiProvider(LLMProvider):
             max_output_tokens=max_output_tokens or self.max_output_tokens,
             response_mime_type="application/json" if json_mode else None,
         )
-        last: Exception | None = None
-        for attempt in range(1, self.max_retries + 1):
-            self._reserve_attempt()
-            t = time.perf_counter()
-            try:
-                r = self.client.models.generate_content(model=self.model, contents=[types.Content(role="user", parts=parts)],
-                                                        config=config)
-                um = getattr(r, "usage_metadata", None)
-                return LLMResponse(text=r.text or "", model=self.model, latency_ms=(time.perf_counter() - t) * 1000,
-                                   input_tokens=getattr(um, "prompt_token_count", 0) or 0,
-                                   output_tokens=getattr(um, "candidates_token_count", 0) or 0,
-                                   images_sent=len(images or []))
-            except Exception as e:  # noqa: BLE001 - SDK raises several error classes
-                last = e
-                msg = str(e).lower()
-                retriable = any(k in msg for k in ("429", "500", "503", "unavailable", "deadline", "timeout", "resource_exhausted"))
-                log.warning("Gemini call failed (attempt %d/%d): %s", attempt, self.max_retries, type(e).__name__)
-                if not retriable or attempt == self.max_retries:
-                    break
-                time.sleep(min(2 ** attempt, 20))
-        raise LLMError(f"Gemini request failed ({type(last).__name__}). Check model availability and quota.") from None
+        if time.monotonic() < getattr(self, "_blocked_until", 0):
+            raise GeminiFailure(*self._failure)
+        self._reserve_attempt()
+        t = time.perf_counter()
+        try:
+            r = self.client.models.generate_content(model=self.model, contents=[types.Content(role="user", parts=parts)],
+                                                    config=config)
+            um = getattr(r, "usage_metadata", None)
+            return LLMResponse(text=r.text or "", model=self.model, latency_ms=(time.perf_counter() - t) * 1000,
+                               input_tokens=getattr(um, "prompt_token_count", 0) or 0,
+                               output_tokens=getattr(um, "candidates_token_count", 0) or 0,
+                               images_sent=len(images or []))
+        except Exception as exc:
+            failure = classify_failure(exc)
+            if failure.category != "invalid_request":
+                delay = 300 if failure.category in {"authentication", "model", "quota"} else 30
+                headers = getattr(getattr(exc, "response", None), "headers", {}) or {}
+                retry = str(headers.get("Retry-After", ""))
+                if retry.isdigit() and len(retry) <= 9:
+                    delay = max(delay, int(retry))
+                self._failure = (failure.code, failure.category, failure.message)
+                self._blocked_until = time.monotonic() + delay
+            log.warning("%s", failure)
+        raise failure from None
 
 
 class MockLLM(LLMProvider):

@@ -3,7 +3,7 @@
 Operations
   ask()            grounded QA with hybrid retrieval, reranking, sufficiency gate, safe calculator,
                    selective page images for the multimodal LLM, citation verification
-  summarize()      hierarchical (map -> reduce) summaries: short / detailed / executive / key_points / section
+  summarize()      single-pass short and hierarchical longer summaries: short / detailed / executive / key_points / section
   compare()        per-document retrieval for the same aspect, structured comparison with per-doc citations
   analyse_graph()  retrieval restricted to visual pages + page images to the multimodal model
   extract_tables() structured tables straight from the parser (no LLM involved)
@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 from docwise.citations.verify import (
@@ -26,7 +26,7 @@ from docwise.citations.verify import (
 )
 from docwise.citations.summary import supported_summary
 from docwise.config import get_settings
-from docwise.generation.llm import LLMError, LLMProvider, MockLLM, get_llm_or_fallback
+from docwise.generation.llm import GeminiFailure, LLMError, LLMProvider, MockLLM, get_llm_or_fallback
 from docwise.observations import generate, record
 from docwise.generation.prompts import CALC_PLAN, INSUFFICIENT, REWRITE, SYSTEM_QA, SYSTEM_SUMMARY, format_sources, qa_prompt
 from docwise.ingestion.pdf_parser import render_page_png
@@ -66,6 +66,46 @@ class Conversation:
 
     def render(self, n: int = 6) -> str:
         return "\n".join(f"{t.role.upper()}: {t.content[:600]}" for t in self.turns[-n:])
+
+
+def _representative(groups, budget):
+    """Sample across page order, reserving space for instructions and page labels."""
+    selected = []
+    docs = [sorted(rows, key=lambda r: r.chunk.page_start) for rows in groups.values() if rows]
+    for rows in docs:
+        available = (budget - 128) // len(docs)
+        costs = [max(r.chunk.n_tokens, (len(r.chunk.text) + 2) // 3) + 12 for r in rows]
+        # Endpoints first, then bisect the remaining ranges.
+        queue = [(1, len(rows) - 2)]
+        order = [0] + ([len(rows) - 1] if len(rows) > 1 else [])
+        for lo, hi in queue:
+            if lo <= hi:
+                mid = (lo + hi) // 2
+                order.append(mid)
+                queue.extend([(lo, mid - 1), (mid + 1, hi)])
+        indices = []
+        for index in order:
+            if costs[index] <= available:
+                indices.append(index)
+                available -= costs[index]
+        if not indices and available > 32:
+            # Narrow per-document budget or an oversized table. Keep the
+            # original location while limiting evidence to the supplied excerpt.
+            first = rows[0]
+            excerpt = first.chunk.text.encode("utf-8")[:available - 12].decode("utf-8", "ignore")
+            if excerpt:
+                selected.append(replace(first, chunk=replace(first.chunk, text=excerpt, n_tokens=available - 12)))
+        selected.extend(rows[i] for i in sorted(indices))
+    return selected
+
+
+def _offline_notice(ans, exc):
+    reason = str(exc) if isinstance(exc, GeminiFailure) else "Gemini is unavailable."
+    ans.warnings = [f"Offline extractive mode. {reason}"]
+    ans.retrieval_debug.update(decision="api_failure", offline=True,
+                               http_status=getattr(exc, "code", None),
+                               provider_error=getattr(exc, "category", "unavailable"))
+    ans.usage = {"model": "offline-extractive"}
 
 
 class DocWiseEngine:
@@ -418,9 +458,18 @@ class DocWiseEngine:
             r = generate(self.llm, "Answer generation", evidence, qa_prompt(query, evidence, calc if calc and calc.get("used") else None,
                                             conversation.render() if conversation and query != question else "", len(imgs)),
                                   system=SYSTEM_QA+visual_note, images=imgs)
-        except LLMError:
-            ans.retrieval_debug["decision"] = "api_failure"
-            ans.status, ans.answer = "error", "The language model request failed."
+        except LLMError as exc:
+            if task == "graph":
+                ans.status = "insufficient_evidence"
+                ans.answer = "Image interpretation is unavailable. Try a table or caption question."
+            else:
+                text = MockLLM._extractive(qa_prompt(query, evidence))
+                text = text.removeprefix("[Offline extractive mode – no LLM] Most relevant evidence: ")
+                self._finish(ans, text, evidence)
+            _offline_notice(ans, exc)
+            if conversation is not None and ans.status == "answered":
+                conversation.add("user", query)
+                conversation.add("assistant", ans.answer)
             return ans
         ans.usage = {"model": r.model, "input_tokens": r.input_tokens, "output_tokens": r.output_tokens,
                      "images": r.images_sent, "est_cost_usd": self.llm.estimate_cost(r)}
@@ -498,7 +547,7 @@ class DocWiseEngine:
             groups = {"section": ev}
         else:
             groups = {}
-            for d in doc_ids:
+            for d in sorted(doc_ids):
                 groups[d] = [RetrievedChunk(chunk=c, score=0, rank=i) for i, c in enumerate(self.ws.chunks[d], 1)
                              if c.content_type in {"text", "table"}]
         budget = self.acfg["summary_section_tokens"]
@@ -506,6 +555,32 @@ class DocWiseEngine:
                  "executive": "an executive summary: purpose, key findings, numbers, risks, recommendations",
                  "key_points": "a bullet list of the 8-12 most important points",
                  "chapter": "a chapter-by-chapter summary using the section headings"}.get(kind, "a concise summary")
+        sample = _representative(groups, budget)
+
+        def excerpts(exc=None):
+            text, refs, _ = supported_summary("", sample)
+            if not refs:
+                # Brief notes and narrow table rows can fall below the
+                # sentence-length filter. Quote the source verbatim.
+                refs = [rc for rc in sample if rc.chunk.text.strip()][:6]
+                text = "\n".join(f"- “{rc.chunk.text.strip()[:400]}” [S{i}]"
+                                 for i, rc in enumerate(refs, 1))
+            ans.answer = text or "No readable summary excerpts were found."
+            ans.status = "answered" if refs else "insufficient_evidence"
+            ans.evidence = refs
+            ans.retrieval_debug.update(offline=True, n_sections_summarised=0)
+            ans.timings_ms["total"] = round((time.perf_counter() - t0) * 1000, 1)
+            ans.citations = build_citations(refs, [f"S{i}" for i in range(1, len(refs) + 1)])
+            if exc is not None:
+                _offline_notice(ans, exc)
+            else:
+                ans.warnings = ["Offline extractive mode. Showing document excerpts."]
+            return ans
+
+        if not self.llm.is_live and not getattr(self.llm, "scripted", None):
+            return excerpts()
+        if kind == "short":
+            groups = {"sample": sample}
         partials, used = [], []
         for g, chunks in groups.items():
             # map step: pack consecutive chunks into sections that fit the budget
@@ -521,18 +596,25 @@ class DocWiseEngine:
                 sections = [sections[int(i * step)] for i in range(24)]
             for sec in sections:
                 text = "\n".join(f"[p.{rc.chunk.page_start}] {rc.chunk.text}" for rc in sec)
+                instruction = (f"Write {style} across the selected pages. One claim per line with [p.N]."
+                               if kind == "short" else
+                               f"Summarise this part of '{sec[0].chunk.filename}' in 3-6 bullet points with page refs.")
                 try:
-                    r = generate(self.llm, "Section summary", sec, f"Summarise this part of '{sec[0].chunk.filename}' in 3-6 bullet points with page refs."
+                    r = generate(self.llm, "Section summary", sec, instruction +
                                           f"\n<source>\n{text}\n</source>", system=SYSTEM_SUMMARY, max_output_tokens=500)
+                    if kind == "short":
+                        partials.append(r.text)
+                        used += sec
+                        break
                     partials.append(f"### {sec[0].chunk.filename} (pp.{sec[0].chunk.page_start}-{sec[-1].chunk.page_end})\n{r.text}")
                     used += sec
                 except LLMError as e:
-                    ans.warnings.append("A summary section could not be generated.")
+                    return excerpts(e)
         if not partials:
-            ans.status, ans.answer = "error", "Summarisation failed."
-            ans.retrieval_debug["decision"]="api_failure" if ans.warnings else "extraction_failure"
+            ans.status, ans.answer = "insufficient_evidence", "No readable text was found for this summary."
+            ans.retrieval_debug["decision"] = "extraction_failure"
             return ans
-        if len(partials) == 1 and kind == "short" and not self.llm.is_live:
+        if len(partials) == 1 and kind == "short":
             final = partials[0]
         else:
             try:
@@ -541,8 +623,7 @@ class DocWiseEngine:
                                       system=SYSTEM_SUMMARY, max_output_tokens=1500)
                 final = r.text
             except LLMError as e:
-                final = "\n\n".join(partials)
-                ans.warnings.append("The combined summary failed. Showing verified sections.")
+                return excerpts(e)
         if self.llm.is_live:
             final,used,dropped=supported_summary(final,used)
             ans.retrieval_debug["unverified_lines"]=dropped
@@ -595,11 +676,13 @@ class DocWiseEngine:
         else:
             try:
                 r = generate(self.llm, "Comparison", evidence, prompt, system=SYSTEM_QA)
-            except LLMError as e:
-                ans.status, ans.answer = "error", str(e)
-                return ans
-            ans.usage = {"model": r.model, "input_tokens": r.input_tokens, "output_tokens": r.output_tokens}
-            self._finish(ans, r.text, evidence)
+            except LLMError as exc:
+                excerpts = comparison_excerpts(aspect, evidence)
+                self._finish(ans, "\n".join(excerpts) if len(excerpts) >= 2 else INSUFFICIENT, evidence)
+                _offline_notice(ans, exc)
+            else:
+                ans.usage = {"model": r.model, "input_tokens": r.input_tokens, "output_tokens": r.output_tokens}
+                self._finish(ans, r.text, evidence)
         covered = {c.doc_id for c in ans.citations}
         if ans.status == "answered" and covered != set(doc_ids):
             ans.retrieval_debug["partial"] = True

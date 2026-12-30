@@ -162,6 +162,7 @@ def combine(parts, question):
         out["evidence"].extend(part["evidence"])
         out["retrieval_debug"]["parts"].append(dict(task=part["task"], status=part["status"], trace=part["retrieval_debug"]))
         out["usage"][str(i)] = part.get("usage", {})
+    out["warnings"] = list(dict.fromkeys(out["warnings"]))
     out["answer"] = "\n\n".join(answers)
     if any(p["status"] != "answered" for p in parts):
         if out["status"] == "answered":
@@ -189,7 +190,7 @@ def localize(result, language, llm):
             )
         )
         return
-    if not llm.is_live or result["status"] != "answered":
+    if not llm.is_live or result.get("retrieval_debug", {}).get("offline") or result["status"] != "answered":
         prefix = (
             ("स्रोत से मूल पाठ" if language == "Hindi" else "Source ka original text")
             if result["status"] == "answered"
