@@ -1,6 +1,6 @@
 # DocWise AI reliability report
 
-[Public app](https://fiaezu2sbz3cud8jjk83ax.streamlit.app/) · [Per-document, domain and category results](../experiments/reliability/breakdown.csv) · [Questions](../experiments/reliability/questions.jsonl) · [Sources and hashes](../experiments/reliability/sources.json)
+[Historical source deployment](https://fiaezu2sbz3cud8jjk83ax.streamlit.app/) · [Per-document, domain and category results](../experiments/reliability/breakdown.csv) · [Questions](../experiments/reliability/questions.jsonl) · [Sources and hashes](../experiments/reliability/sources.json)
 
 ## Paired offline evaluation
 

@@ -46,12 +46,11 @@ def test_document_scope_actions_and_isolation(isolated_settings, pdfs):
     at.run()
     assert not other.session_state["client"].documents()
     assert len(at.checkbox) == 2
-    for label, task in [("Summarize", "summarize"), ("Compare", "compare"), ("Tables", "tables")]:
+    for label, task in [("Summary", "summarize"), ("Compare", "compare"), ("Tables", "tables")]:
         at.button(key="act_" + label).click().run()
         assert not at.exception
         assert at.session_state["messages"][-1]["data"]["task"] == task
-    at.button(key="act_Ask").click().run()
-    assert at.session_state["mode"] == "Ask"
+    assert at.chat_input
     at.checkbox[0].uncheck().run()
     assert sum(at.session_state["selected"].values()) == 1
     at.button(key="act_Compare").click().run()

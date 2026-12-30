@@ -1,9 +1,11 @@
-name: Check existing Streamlit deployment
+name: Check Mamta Reader deployment
 on: workflow_dispatch
 permissions:
   contents: read
 jobs:
   smoke:
+    env:
+      DOCWISE_PUBLIC_URL: ${{ vars.DOCWISE_PUBLIC_URL }}
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:

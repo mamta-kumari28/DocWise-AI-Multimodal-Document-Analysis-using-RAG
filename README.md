@@ -1,4 +1,13 @@
-# DocWise AI — General-Purpose Multimodal Document Intelligence using Hybrid RAG
+# DocWise AI – Multimodal Document Analysis using RAG
+
+[![Offline tests](https://github.com/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/actions/workflows/offline.yml/badge.svg)](https://github.com/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/actions/workflows/offline.yml)
+
+A collaborative project by **Mamta Kumari and Umang Kumar**. The original MIT declaration is in
+[pyproject.toml](pyproject.toml). The [source history](https://github.com/umang-kumar03/DocWise-AI-/tree/4255f978355c90fb2ffb81a19bee9df419a9417c) and both destination commits were merged without rebasing.
+
+**Reader deployment pending.** No independent Community Cloud URL has been confirmed. See [deployment](#deployment).
+
+![Reader navigating to cited figures on the original statement](docs/screenshots/reader/appleanswer.png)
 
 Upload PDFs — financial reports, research papers, lecture notes, policies, manuals, regulatory reports — and work
 with them in one chat: grounded Q&A with page citations, short/detailed/executive/section summaries, multi-PDF
@@ -9,13 +18,24 @@ evidence check fails, DocWise responds:
 
 No model is trained or fine-tuned. Pretrained encoders, a cross-encoder and Gemini Flash are used for inference only.
 
-**Validation status** · [Live validation](docs/live_validation.md) · [Offline test log](experiments/cloud/pytest_offline.txt) · [Offline CI](https://github.com/umang-kumar03/DocWise-AI-/actions) · [Interview guide](docs/interview_preparation.md)
+**Validation status** · [Live validation](docs/live_validation.md) · [Offline test log](experiments/cloud/pytest_offline.txt) · [Offline CI](https://github.com/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/actions) · [Interview guide](docs/interview_preparation.md)
 
-The local Streamlit and FastAPI demos work with keyword retrieval and extractive answers. Gemini 3.1 Flash-Lite passed text and image checks. A limited BM25 pilot completed 34 of 37 primary cases. [Open DocWise AI](https://fiaezu2sbz3cud8jjk83ax.streamlit.app/) · [Routing and reliability results](docs/routing.md). New PDFs are parsed and indexed using frozen models. The index changes with each upload while model weights stay fixed.
+## Reading and checking an answer
 
-![Local Streamlit demo showing a quoted answer from a synthetic report](docs/screenshots/cloud_answer.png)
+Use **Upload PDFs** to index one or more files. Check the header chips to choose the search scope.
+The PDF selector controls the page you see independently. Use the arrows and zoom buttons to inspect a page.
+Ask a question or use Summary, Tables, Figures or Compare. Click a citation to revisit the source, including citations in earlier turns.
+Removing a document resets the conversation. Clear chat keeps the PDFs.
 
-[Supporting evidence](docs/screenshots/cloud_evidence.png) · [Refusal example](docs/screenshots/cloud_refusal.png) · [Evaluation workspace](docs/screenshots/cloud_evaluation.png)
+**View Retrieved Evidence** shows original candidates, selected evidence, source text included in generation attempts and final citations.
+The menus expose one chunk at a time. Raw scores have different scales. They are not probabilities.
+**How the answer was generated** displays observations recorded during that request. Direct statement answers
+can skip search and generation. Summary reduction consumes section summaries. The app never reruns retrieval for the trace.
+
+The [revision 8 offline replay](docs/routing.md) used 31 PDFs and 225 prompts. Of 184 test prompts, 74 were answerable probes.
+The reference page appeared in the first five for 73/74 (98.65%). Answer references matched for 64/74 (86.49%).
+These are historical regression measurements on previously available PDFs. See the [saved metrics](experiments/routing/metrics.csv).
+[Earlier live validation](docs/live_validation.md) used separate configurations. The Reader migration used no Gemini requests.
 
 ## Problem
 Long PDFs mix prose, tables and charts. Keyword search misses paraphrases, embeddings miss exact numbers, LLMs alone
@@ -109,18 +129,18 @@ FastAPI: `uvicorn backend.main:app --port 8000` (docs at `/docs`). Streamlit aga
 Upload `DocWise_AI_Final_Verified_Project.zip` to `/content` and open any notebook in `notebooks/`. The first cell unzips
 the project and installs requirements. Each code cell has a Hinglish explanation. Open the notebooks in Colab below.
 
-- [00 Master Overview](https://colab.research.google.com/github/umang-kumar03/DocWise-AI-/blob/main/notebooks/00_Master_Overview.ipynb)
-- [01 Data Collection](https://colab.research.google.com/github/umang-kumar03/DocWise-AI-/blob/main/notebooks/01_Data_Collection.ipynb)
-- [02 PDF Processing](https://colab.research.google.com/github/umang-kumar03/DocWise-AI-/blob/main/notebooks/02_PDF_Processing.ipynb)
-- [03 Chunking Experiments](https://colab.research.google.com/github/umang-kumar03/DocWise-AI-/blob/main/notebooks/03_Chunking_Experiments.ipynb)
-- [04 Embedding Experiments](https://colab.research.google.com/github/umang-kumar03/DocWise-AI-/blob/main/notebooks/04_Embedding_Experiments.ipynb)
-- [05 Retrieval Experiments](https://colab.research.google.com/github/umang-kumar03/DocWise-AI-/blob/main/notebooks/05_Retrieval_Experiments.ipynb)
-- [06 Reranking Experiments](https://colab.research.google.com/github/umang-kumar03/DocWise-AI-/blob/main/notebooks/06_Reranking_Experiments.ipynb)
-- [07 Multimodal Graph Table Understanding](https://colab.research.google.com/github/umang-kumar03/DocWise-AI-/blob/main/notebooks/07_Multimodal_Graph_Table_Understanding.ipynb)
-- [08 Numerical Reasoning](https://colab.research.google.com/github/umang-kumar03/DocWise-AI-/blob/main/notebooks/08_Numerical_Reasoning.ipynb)
-- [09 Benchmark Evaluation](https://colab.research.google.com/github/umang-kumar03/DocWise-AI-/blob/main/notebooks/09_Benchmark_Evaluation.ipynb)
-- [10 Unseen PDF Testing](https://colab.research.google.com/github/umang-kumar03/DocWise-AI-/blob/main/notebooks/10_Unseen_PDF_Testing.ipynb)
-- [11 Final Application](https://colab.research.google.com/github/umang-kumar03/DocWise-AI-/blob/main/notebooks/11_Final_Application.ipynb)
+- [00 Master Overview](https://colab.research.google.com/github/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/blob/main/notebooks/00_Master_Overview.ipynb)
+- [01 Data Collection](https://colab.research.google.com/github/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/blob/main/notebooks/01_Data_Collection.ipynb)
+- [02 PDF Processing](https://colab.research.google.com/github/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/blob/main/notebooks/02_PDF_Processing.ipynb)
+- [03 Chunking Experiments](https://colab.research.google.com/github/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/blob/main/notebooks/03_Chunking_Experiments.ipynb)
+- [04 Embedding Experiments](https://colab.research.google.com/github/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/blob/main/notebooks/04_Embedding_Experiments.ipynb)
+- [05 Retrieval Experiments](https://colab.research.google.com/github/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/blob/main/notebooks/05_Retrieval_Experiments.ipynb)
+- [06 Reranking Experiments](https://colab.research.google.com/github/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/blob/main/notebooks/06_Reranking_Experiments.ipynb)
+- [07 Multimodal Graph Table Understanding](https://colab.research.google.com/github/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/blob/main/notebooks/07_Multimodal_Graph_Table_Understanding.ipynb)
+- [08 Numerical Reasoning](https://colab.research.google.com/github/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/blob/main/notebooks/08_Numerical_Reasoning.ipynb)
+- [09 Benchmark Evaluation](https://colab.research.google.com/github/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/blob/main/notebooks/09_Benchmark_Evaluation.ipynb)
+- [10 Unseen PDF Testing](https://colab.research.google.com/github/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/blob/main/notebooks/10_Unseen_PDF_Testing.ipynb)
+- [11 Final Application](https://colab.research.google.com/github/mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG/blob/main/notebooks/11_Final_Application.ipynb)
 
 ## Reproducing experiments
 ```bash
@@ -177,7 +197,17 @@ See [docs/limitations.md](docs/limitations.md). Most important: no live-LLM expe
 environment, real-world questions are not human-verified, and the gate threshold was calibrated on research papers.
 
 ## Deployment
-See [cloud setup and usage limits](docs/cloud_validation.md). The optional `Dockerfile` was written but **not built or tested**.
+
+1. Sign in to [Streamlit Community Cloud](https://share.streamlit.io/) with Mamta's GitHub account. Choose Create app and deploy from GitHub.
+2. Select `mamta-kumari28/DocWise-AI-Multimodal-Document-Analysis-using-RAG`, branch `main`, file `app.py`. Choose Python 3.12 in Advanced settings and request the subdomain `docwise-ai-mamta` if available.
+3. Leave Secrets empty for offline generation. For live use, configure a separate `GEMINI_API_KEY` in Streamlit Secrets only after authorization. Do not copy another deployment's credentials. Model weights still need network access at first load.
+4. Deploy and check the Reader layout. The repo supplies requirements.txt, packages.txt for English OCR, and .streamlit/config.toml. For constrained environments, use the BM25 setup above.
+5. Save the actual URL in the GitHub Actions repository variable `DOCWISE_PUBLIC_URL`. Run **Check Mamta Reader deployment** manually in offline mode. Check the Cloud build commit against main, then test source highlighting, switching documents, export and removal. The revision marker alone does not identify the deployed commit.
+
+The single-process Streamlit reader highlights unique passages or aligned statement cells on an in-memory page copy.
+The optional remote FastAPI client shows the original page image without this highlight overlay.
+Image-only scans, ambiguous text, merged cells and complex tables can lack reliable coordinates. The local client serializes PDF processing and chat to protect PyMuPDF state, so concurrent users can experience waiting.
+Detailed evidence uses session memory. Clear chat to drop older traces. Avoid uploading sensitive documents.
 
 ## Future work
 Live Gemini evaluation (answers, faithfulness, ChartQA, multimodal ablation); human verification of the real-world
@@ -185,5 +215,7 @@ question set; Indian-domain documents (RBI, NCERT, company annual reports) once 
 models for borderless tables; per-domain gate calibration; persistent conversation store and authentication.
 
 ## Screenshots
-Real app, offline mode (no API key), taken with a headless browser: `docs/screenshots/` — empty state, documents loaded,
-grounded answer with citation, refusal on an out-of-scope question, evidence panel, extractive summary, evaluation panel.
+
+Local Chromium captures with Gemini disabled. Older screenshots and cloud reports elsewhere in this repository document previous revisions.
+
+[Research paper](docs/screenshots/reader/researchReader.png) · [Search scores](docs/screenshots/reader/poolReader.png) · [Execution stages](docs/screenshots/reader/processReader.png) · [Calculation](docs/screenshots/reader/calcReader.png) · [Mobile PDF](docs/screenshots/reader/applemobile.png) · [Mobile chat](docs/screenshots/reader/mobileChat.png)

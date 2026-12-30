@@ -9,6 +9,8 @@ def target(message, docs):
         if c["doc_id"] in ids:
             return c
     for t in message.get("tables", []):
+        if t.get("doc_id") in ids and t.get("page"):
+            return dict(doc_id=t["doc_id"], page_start=t["page"], excerpt="")
         matches = [d for d in docs if d["filename"] == t.get("filename")]
         if len(matches) == 1 and t.get("page"):
             return dict(doc_id=matches[0]["doc_id"], page_start=t["page"], excerpt="")

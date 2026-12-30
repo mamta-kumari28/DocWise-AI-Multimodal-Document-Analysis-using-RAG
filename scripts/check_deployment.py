@@ -1,4 +1,5 @@
 """Read the initial Streamlit view only. Never submit a document or a chat turn."""
+import os
 import sys
 import time
 from urllib.parse import urlsplit
@@ -8,8 +9,8 @@ from streamlit.proto.BackMsg_pb2 import BackMsg
 from streamlit.proto.ForwardMsg_pb2 import ForwardMsg
 from websockets.sync.client import connect
 
-PUBLIC = "https://fiaezu2sbz3cud8jjk83ax.streamlit.app"
-MARKER = "Grounding revision 8"
+PUBLIC = os.environ.get("DOCWISE_PUBLIC_URL", "").rstrip("/")
+MARKER = "Grounding revision 8 · Reader"
 
 
 def check(base):

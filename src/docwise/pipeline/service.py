@@ -95,14 +95,10 @@ class DocWiseService:
             out=self._execute(item.query,ids,conv_id,task)
             out["question"]=message
             out.setdefault("retrieval_debug",{}).update(language=item.language,normalized_query=item.query,route=task)
-            if out["retrieval_debug"].get("mode") == "statement":
-                record("Statement row lookup")
             if out.get("calculation") and out["calculation"].get("used"):
                 record("Verified calculation", formula=out["calculation"].get("formula"))
             if out.get("tables"):
                 record("Table output", tables=len(out["tables"]))
-            if out.get("retrieval_debug", {}).get("citation_check") is not None:
-                record("Citation check", status=out["status"])
             localize(out,item.language,self.llm)
             parts.append(out)
         return parts[0] if len(parts)==1 else combine(parts,message)
@@ -125,7 +121,7 @@ class DocWiseService:
             tables = []
             for d in targets:
                 for t in self.engine.extract_tables(d, query="", limit=sum(len(p.tables) for p in self.ws.docs[d].pages)):
-                    tables.append({**t, "filename": self.ws.records[d].filename})
+                    tables.append({**t, "doc_id": d, "filename": self.ws.records[d].filename})
             out = {"question": message, "task": "tables", "status": "answered" if tables else "insufficient_evidence",
                    "answer": f"Found {len(tables)} relevant table(s)." if tables else "No tables were detected in the selected documents.",
                    "tables": tables, "citations": [], "evidence": [], "warnings": [], "timings_ms": {}}

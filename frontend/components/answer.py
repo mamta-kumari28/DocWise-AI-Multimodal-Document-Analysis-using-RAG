@@ -45,8 +45,7 @@ def _table_with_chart(md_rows: list, header: list, key: str) -> None:
             st.bar_chart(chart)
 
 
-def render_answer(msg: dict, client, idx: int, show_tech: bool = False) -> None:
-    status = msg.get("status")
+def render_answer(msg: dict, client, idx: int, jump) -> None:
     with st.container(key=f"response_{idx}"):
         st.markdown(msg.get("answer", ""))
     _calc_box(msg.get("calculation"))
@@ -57,53 +56,85 @@ def render_answer(msg: dict, client, idx: int, show_tech: bool = False) -> None:
         where = f" · page {t['page']}" if t.get("page") else ""
         st.markdown(f"**{t.get('filename', '')}{where}** "
                     f"{'· ' + t['units'] if t.get('units') else ''}")
+        if t.get("page") and t.get("doc_id"):
+            st.button("Open table page", key=f"table_{idx}_{t_i}", on_click=jump,
+                      args=(dict(doc_id=t["doc_id"], page_start=t["page"], excerpt=""),))
         if t.get("caption"):
             st.caption(t["caption"][:200])
         _table_with_chart(t["rows"], t["header"], f"{idx}_{t_i}")
 
     cits = msg.get("citations") or []
-    if cits and status == "answered":
-        badges = []
-        for c in cits:
-            pg = str(c["page_start"])
-            if c["page_end"] != c["page_start"]:
-                pg += "–" + str(c["page_end"])
-            badges.append(f'<span class="source">{html.escape(c["filename"])} · p. {pg}</span>')
-        st.markdown(" ".join(dict.fromkeys(badges)), unsafe_allow_html=True)
-        excerpt = cits[0].get("excerpt", "").strip()
-        if excerpt:
-            quote = excerpt[:240] + ("…" if len(excerpt) > 240 else "")
-            st.markdown(f'<div class="quote">“{html.escape(quote)}”</div>', unsafe_allow_html=True)
-        with st.expander(f"Supporting evidence · {len(cits)} source(s)"):
-            for c in cits:
-                pg = c["page_start"] if c["page_start"] == c["page_end"] else f"{c['page_start']}-{c['page_end']}"
-                st.markdown(f"<span class='dw-badge'>{c['source_id']}</span> **{html.escape(c['filename'])}** · page {pg} · "
-                            f"{c['content_type']}", unsafe_allow_html=True)
-                if c.get("table_markdown"):
-                    st.markdown(c["table_markdown"])
-                else:
-                    st.markdown("> " + c["excerpt"][:700].replace("\n", "\n> "))
-                if (len(cits)<=4 and c["content_type"] in ("visual", "table")) or st.session_state.get("always_preview"):
-                    try:
-                        st.image(client.page_image(c["doc_id"], c["page_start"]), width=360,
-                                 caption=f"Original page {c['page_start']}")
-                    except Exception:  # noqa: BLE001
-                        st.caption("page preview unavailable")
-                elif st.button("Show page preview", key=f"pv_{idx}_{c['source_id']}"):
-                    st.image(client.page_image(c["doc_id"], c["page_start"]), width=360)
-    if show_tech and msg.get("evidence"):
-        with st.expander("Technical view: retrieval & reranking"):
-            rd = msg.get("retrieval_debug", {})
-            st.caption(f"mode={rd.get('mode')} · embedding={rd.get('embedding')} · rerank={rd.get('rerank')} · "
-                       f"top cross-encoder logit={rd.get('top_rerank_score')} · timings={msg.get('timings_ms')}")
-            if rd.get("rewritten_query"):
-                st.caption(f"follow-up rewritten as: {rd['rewritten_query']}")
-            st.dataframe(pd.DataFrame([{k: e.get(k) for k in ("rank", "doc", "page", "type", "dense_rank", "bm25_rank",
-                                                                "rrf_score", "rerank_score")} for e in msg["evidence"]]),
-                         hide_index=True, width="stretch")
-            cc = rd.get("citation_check")
-            if cc:
-                st.caption(f"citation check: valid={cc['valid_ids']} invalid={cc['invalid_ids']} "
-                           f"mean lexical support={cc['mean_lexical_support']}")
-            if msg.get("usage"):
-                st.caption(f"LLM usage: {msg['usage']}")
+    for i, c in enumerate(cits):
+        pages = str(c["page_start"])
+        if c["page_end"] != c["page_start"]:
+            pages += f"–{c['page_end']}"
+        st.button(f"{c['filename']} · p. {pages} · {c['source_id']}", icon=":material/description:",
+                  key=f"source_{idx}_{i}", help="Open source page",
+                  on_click=jump, args=(c,))
+    details(msg, idx, jump)
+
+
+def chunk_view(rows, key, jump, ranking="Rank"):
+    if not rows:
+        return
+    choice = st.selectbox("Inspect chunk", range(len(rows)), key=key, label_visibility="collapsed",
+                          format_func=lambda i: f"{i+1} · {rows[i]['doc']} · {rows[i]['page']} · {rows[i]['chunk_id']}")
+    r = rows[choice]
+    st.text(r["chunk_id"])
+    names = {"rank": ranking, "dense_score": "Semantic", "bm25_score": "BM25",
+             "rrf_score": "RRF", "rerank_score": "Cross-encoder"}
+    st.caption(" · ".join(f"{v} {r[k]}" for k, v in names.items() if r.get(k) is not None))
+    st.text(r["text"])
+    if r.get("doc_id") and r.get("page_start"):
+        st.button("Open page", key="go_"+key, on_click=jump, args=(dict(r, excerpt=r["text"]),))
+
+
+def details(msg, idx, jump):
+    events = msg.get("observations", [])
+    with st.expander("View Retrieved Evidence"):
+        pools = [e for e in events if "pool" in e]
+        if not pools:
+            st.caption("No ranked search pool recorded for this turn.")
+        for n, event in enumerate(pools, 1):
+            st.write(f"**Search {n} · {event['count']} candidates before reranking**")
+            st.text(event["query"])
+            chunk_view(event["pool"], f"pool_{idx}_{n}", jump, "Initial rank")
+        rows = msg.get("evidence", [])
+        st.write(f"**Final evidence · {len(rows)}**")
+        chunk_view(rows, f"selected_{idx}", jump, "Evidence order / rank")
+        for n, e in enumerate(events):
+            if e.get("inputs"):
+                st.write(f"**{e['stage']} · {len(e['inputs'])} inputs · {e['model']}**")
+                chunk_view(e["inputs"], f"inputs_{idx}_{n}", jump)
+        st.write("**Cited in this answer**")
+        if not msg.get("citations"):
+            st.caption("No source markers returned.")
+        for c in msg.get("citations", []):
+            st.text(f"{c['source_id']} · {c['filename']} · p. {c['page_start']} · {c['chunk_id']}")
+            st.text(c["excerpt"])
+            if c.get("table_markdown"):
+                st.markdown(c["table_markdown"])
+        st.caption("Scores are raw model or search values. An absent score means it was unavailable.")
+    with st.expander("How the answer was generated"):
+        st.text(msg.get("question", ""))
+        for i, e in enumerate(events, 1):
+            fields = [f"{k.replace('_',' ')} {v}" for k,v in e.items()
+                      if k not in ("stage","inputs","pool","returned","ms","live","query","provider")]
+            if "ms" in e:
+                fields.append(f"{e['ms']:.2f} ms")
+            st.write(f"{i}. **{e['stage']}** · " + " · ".join(fields))
+            if e.get("query"):
+                st.text(e["query"])
+            if e.get("returned"):
+                st.caption(" → ".join(e["returned"]))
+        st.write("Final status", msg.get("status"))
+        if "elapsed_ms" in msg:
+            st.caption(f"Total service time · {msg['elapsed_ms']} ms")
+        debug = msg.get("retrieval_debug", {})
+        for key in ("mode", "rewritten_query", "decision", "page_images_sent", "citation_check"):
+            if key in debug:
+                st.write(key.replace("_", " ").capitalize(), debug[key])
+        if msg.get("timings_ms"):
+            st.json(msg["timings_ms"], expanded=False)
+        if msg.get("usage"):
+            st.json(msg["usage"], expanded=False)

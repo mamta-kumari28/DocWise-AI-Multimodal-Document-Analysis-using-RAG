@@ -35,12 +35,12 @@ def exercise(frame):
             {"name": "materials.pdf", "mimeType": "application/pdf", "buffer": sample_pdf()}
         )
         stage = "indexing"
-        frame.locator(".dw-ok").first.wait_for(state="attached", timeout=135000)
-        box = frame.get_by_placeholder("Ask a question about the selected documents…")
+        frame.locator(".st-key-mast [data-testid=stCheckbox]").first.wait_for(state="attached", timeout=135000)
+        box = frame.get_by_placeholder("Ask a question")
         box.fill("What about 2023?", timeout=135000)
         stage = "clarification"
         frame.locator('[data-testid="stChatInputSubmitButton"]').click(timeout=10000)
-        frame.locator('[data-testid="stChatMessage"]').first.wait_for(timeout=15000)
+        frame.locator('.question').first.wait_for(timeout=15000)
         stage = "clarification response"
         frame.get_by_text("Which subject and document should I use?", exact=True).first.wait_for(timeout=25000)
         stage = "structured projection"
@@ -55,7 +55,7 @@ def exercise(frame):
         frame.get_by_text("Download complete table", exact=True).first.wait_for(timeout=10000)
         print("::notice::Document metadata and complete table export rendered")
         stage = "table extraction"
-        frame.get_by_role("button", name="Extract Table", exact=True).click()
+        frame.locator(".st-key-act_Tables button:visible").first.click()
         frame.get_by_text("Found 1 relevant table(s).", exact=True).first.wait_for(timeout=25000)
         print("::notice::Synthetic PDF indexed, ambiguous question clarified and one table extracted")
         return True
@@ -81,7 +81,7 @@ def exercise(frame):
         return False
     finally:
         try:
-            frame.get_by_role("button", name="✕", exact=True).first.click(timeout=5000)
+            frame.get_by_role("button", name="×", exact=True).first.click(timeout=5000)
         except Error:
             pass
 
@@ -133,6 +133,8 @@ def verify(page, url):
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         local = "--local" in sys.argv
+        if not local and not re.fullmatch(r"https://[a-z0-9-]+\.streamlit\.app", PUBLIC):
+            raise SystemExit("Set DOCWISE_PUBLIC_URL to the deployed Reader app first.")
         browser = playwright.chromium.launch(executable_path="/usr/bin/chromium" if local else None)
         try:
             ok = verify(browser.new_page(), "http://127.0.0.1:8513" if local else PUBLIC)

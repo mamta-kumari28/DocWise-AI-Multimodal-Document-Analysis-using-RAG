@@ -1,6 +1,6 @@
 # Document structure and grounding · engine revision 6
 
-[Public application](https://fiaezu2sbz3cud8jjk83ax.streamlit.app/) · [Per-document, category and question results](../experiments/structure/metrics.csv) · [Frozen questions and source hashes](../experiments/structure/freeze.jsonl) · [Saved responses](../experiments/structure/) · [Previous evaluation](reliability.md)
+[Historical source deployment](https://fiaezu2sbz3cud8jjk83ax.streamlit.app/) · [Per-document, category and question results](../experiments/structure/metrics.csv) · [Frozen questions and source hashes](../experiments/structure/freeze.jsonl) · [Saved responses](../experiments/structure/) · [Previous evaluation](reliability.md)
 
 ## What changed
 

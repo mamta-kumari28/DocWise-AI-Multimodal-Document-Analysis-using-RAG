@@ -63,6 +63,8 @@ class AnswerOut(BaseModel):
     calculation: Optional[dict[str, Any]] = None
     evidence: list[dict[str, Any]] = []
     retrieval_debug: dict[str, Any] = {}
+    observations: list[dict[str, Any]] = []
+    elapsed_ms: Optional[float] = None
     timings_ms: dict[str, Any] = {}
     usage: dict[str, Any] = {}
     warnings: list[str] = []

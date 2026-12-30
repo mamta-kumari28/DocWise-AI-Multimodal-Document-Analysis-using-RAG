@@ -96,6 +96,7 @@ class DocWiseEngine:
             return [], {"reason": "no indexed documents selected"}
         quoted = quoted_span(query, self.ws.docs, doc_ids) if not content_types else []
         if len(quoted) == 1:
+            record("Exact passage match", count=1)
             return quoted, {"mode":"exact_quote", "candidates":[quoted[0].debug()]}
         r = self._retriever()
         k = final_k or self.cfg["final_top_k"]
@@ -295,6 +296,7 @@ class DocWiseEngine:
                     return structured
             direct = lookup(self.ws, doc_ids, spec) if spec else None
             if direct:
+                record("Statement row lookup")
                 row, answer, ans.calculation = direct
                 ans.evidence = [row]
                 ans.retrieval_debug.update(query=query,mode="statement",statement_row=row.chunk.text, generation="deterministic")
@@ -308,6 +310,7 @@ class DocWiseEngine:
             candidates=[]
             if task=="graph":
                 candidates,explicit=visual_candidates(self.ws,selected,query)
+                record("Visual page index", candidates=len(candidates))
                 # Requests with no topical restriction use the page index directly.
                 generic=re.fullmatch(
                     r"(?:please )?(?:explain|describe|analyse|analyze|interpret) "
@@ -374,6 +377,7 @@ class DocWiseEngine:
             return ans
         if dbg.get("mode") == "exact_quote" and not self.llm.is_live:
             # Verbatim excerpt from the original page, including both sides of a chunk boundary.
+            record("Offline excerpt")
             excerpt = re.sub(r"\s+", " ", evidence[0].chunk.text)
             excerpt = re.sub(r"\[S(\d+)\]", r"(S\1)", excerpt)
             self._finish(ans, f'[Offline extractive mode] “{excerpt}” [S1]', evidence)
